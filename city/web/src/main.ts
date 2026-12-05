@@ -2387,9 +2387,10 @@ export class Main {
       this.glyphs.note({ type: "mouse_motion", relative: new Vec2(e.movementX, e.movementY) });
       // Godot reports mouse motion in the window's own pixels, which on a
       // high-density screen are device pixels: the eye turns by those, so a
-      // move of the hand turns it as far in both clients.
+      // move of the hand turns it, and the orbit camera's right-drag, as far
+      // in both clients.
       this.mouseMoved(new Vec2(e.movementX, e.movementY).mul(window.devicePixelRatio || 1));
-      this.pack3d()?.pointerDrag(new Vec2(e.movementX, e.movementY));
+      this.pack3d()?.pointerDrag(new Vec2(e.movementX, e.movementY).mul(window.devicePixelRatio || 1));
     });
     // The browser lets go of a locked pointer itself (Esc): the eye stops
     // turning with the mouse then, as Esc frees it in Godot.
