@@ -13,6 +13,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packFiles } from "../src/styles/pack_files.ts";
+import * as Anime from "../src/styles/anime_cel/pieces.ts";
 import * as Lowpoly from "../src/styles/lowpoly_tropical/pieces.ts";
 import { KIT_PREFIX, PIECES } from "../src/styles/voxel/pieces.ts";
 
@@ -27,6 +28,7 @@ export const CITY = resolve(web, "..");
 export const PACKS: Record<string, { prefix: string; pieces: readonly string[] }> = {
   voxel: { prefix: KIT_PREFIX, pieces: PIECES },
   lowpoly_tropical: { prefix: Lowpoly.KIT_PREFIX, pieces: Lowpoly.PIECES },
+  anime_cel: { prefix: Anime.KIT_PREFIX, pieces: Anime.PIECES },
 };
 
 /** Where each address the page asks under is read from. */

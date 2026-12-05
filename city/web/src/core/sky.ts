@@ -82,7 +82,7 @@ export class Sky extends Mesh<BoxGeometry, ShaderMaterial> {
       }),
     );
     // Where a pack keeps its surfaces' directions, the sky faces the eye.
-    flatOut(this.material, true);
+    flatOut(this.material, "whole");
     this.name = "Sky";
     this.frustumCulled = false;
     // After everything solid, so only the sky that shows is shaded.

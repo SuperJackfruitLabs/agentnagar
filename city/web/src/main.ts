@@ -28,6 +28,7 @@ import { PlayHud } from "./core/ui/play_hud";
 import { SPEEDS, WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack } from "./styles/style_pack";
+import { AnimeCelPack } from "./styles/anime_cel/pack";
 import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
 import { VoxelPack } from "./styles/voxel/pack";
 
@@ -91,6 +92,7 @@ export class Main {
     this.host.stylesUrl = CityPaths.stylesDir();
     this.host.register("voxel", () => new VoxelPack());
     this.host.register("lowpoly_tropical", () => new LowpolyTropicalPack());
+    this.host.register("anime_cel", () => new AnimeCelPack());
 
     // Everything the page needs is asked for at once; the world loads while
     // the pack's pieces come down.

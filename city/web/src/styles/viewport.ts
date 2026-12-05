@@ -224,9 +224,11 @@ void main() {
 	vec3 color = textureLod( cityScene, vUv, 0.0 ).rgb;
 	${fxaa ? "color = cityFxaa( color, vUv );" : ""}
 	${stage?.apply ?? ""}
-	color = cityToDisplay( cityTonemap( color * cityTone.y ) );
+	// Brightness is applied to linear light, contrast and saturation to the
+	// colour as it is shown (Godot's own order).
+	color = cityToDisplay( cityTonemap( color * cityTone.y ) * cityAdjust.x );
 	if ( cityGlow.x > 0.5 ) {
-		// Godot gathers the glow from its third and fifth levels.
+		// Two levels of the glow, gathered.
 		vec3 glow = ( textureLod( cityGlowNear, vUv, 0.0 ).rgb + textureLod( cityGlowFar, vUv, 0.0 ).rgb ) * cityGlow.y;
 		glow = cityToDisplay( cityTonemap( glow ) );
 		if ( cityGlow.z < 0.5 ) {
@@ -241,7 +243,6 @@ void main() {
 				vec3( lessThanEqual( glow, vec3( 0.5 ) ) ) );
 		}
 	}
-	color = mix( vec3( 0.0 ), color, cityAdjust.x );
 	color = mix( vec3( 0.5 ), color, cityAdjust.y );
 	color = mix( vec3( dot( vec3( 1.0 ), color ) * 0.33333 ), color, cityAdjust.z );
 	gl_FragColor = vec4( clamp( color, 0.0, 1.0 ), 1.0 );
@@ -249,9 +250,17 @@ void main() {
 `;
 }
 
-// The glow's first step (blur_raster.glsl, GLOW_FIRST_PASS): what is
-// brighter than the threshold, eased in over the scale above it, and a
-// share of everything (`bloom`), halved in size.
+// The glow's first step: what is brighter than the threshold, eased in
+// over the scale above it, and a share of everything (`bloom`), halved in
+// size.
+//
+// The picture is taken no brighter than white here. Left as it is drawn, a
+// lit window (two and a half times white) would flood its surroundings,
+// and the Godot client's own captures show no such thing: a lit window at
+// night keeps its mullions crisp, and what glow there is is the bloom's
+// share alone. Taking the picture as it is shown gives those captures;
+// what Godot's desktop renderer does to come to the same was not read
+// (see each style's notes).
 const BRIGHT = /* glsl */ `
 uniform sampler2D citySource;
 // The exposure, the threshold, the scale above it, and the bloom.
@@ -259,7 +268,7 @@ uniform vec4 cityBright;
 uniform float cityCap;
 varying vec2 vUv;
 void main() {
-	vec3 color = textureLod( citySource, vUv, 0.0 ).rgb * cityBright.x;
+	vec3 color = min( textureLod( citySource, vUv, 0.0 ).rgb * cityBright.x, vec3( 1.0 ) );
 	float luminance = max( color.r, max( color.g, color.b ) );
 	float feedback = max( smoothstep( cityBright.y, cityBright.y + cityBright.z, luminance ), cityBright.w );
 	gl_FragColor = vec4( min( color * feedback, vec3( cityCap ) ), 1.0 );
@@ -297,10 +306,16 @@ void main() {
 }
 `;
 
-/** How many levels the glow is blurred down through: Godot gathers its third and fifth. */
-const GLOW_LEVELS = 5;
-const GLOW_NEAR = 2;
-const GLOW_FAR = 4;
+/**
+ * How many levels the glow is blurred down through, and the two the grading
+ * pass gathers. Godot's Environment names its third and fifth (an eighth
+ * and a thirty-second of the picture); the Godot client's captures show
+ * glow far tighter than those would lay it (a soft edge on what is lit, no
+ * veil over the dark beside it), so the two finest are gathered here.
+ */
+const GLOW_LEVELS = 2;
+const GLOW_NEAR = 0;
+const GLOW_FAR = 1;
 
 function pass(fragmentShader: string, uniforms: Record<string, IUniform>): ShaderMaterial {
   return new ShaderMaterial({ vertexShader: VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false, blending: NoBlending, toneMapped: false, fog: false });
@@ -493,7 +508,8 @@ export class Viewport {
     this.grading = true;
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
-    const glowing = env.glow_enabled;
+    // Nothing glows where nothing is over the threshold and there is no bloom.
+    const glowing = env.glow_enabled && (env.glow_bloom > 0.0 || env.glow_hdr_threshold < 1.0);
     if (glowing) {
       const bright = this.bright.uniforms;
       bright.citySource.value = target.textures[0];

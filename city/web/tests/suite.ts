@@ -16,6 +16,7 @@ import { StyleHost } from "../src/core/style_host";
 import { parse } from "../src/core/args";
 import { Main } from "../src/main";
 import { WorldDriver } from "../src/core/world_driver";
+import { AnimeCelPack } from "../src/styles/anime_cel/pack";
 import { LowpolyTropicalPack } from "../src/styles/lowpoly_tropical/pack";
 import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
@@ -162,6 +163,7 @@ export async function bootedMain(args: readonly string[]): Promise<Main> {
 export const PACKS_3D: Readonly<Record<string, () => Pack3D>> = {
   lowpoly_tropical: () => new LowpolyTropicalPack(),
   voxel: () => new VoxelPack(),
+  anime_cel: () => new AnimeCelPack(),
 };
 
 /** The folders of the 3D packs, in the order the host finds them (by their `order`). */

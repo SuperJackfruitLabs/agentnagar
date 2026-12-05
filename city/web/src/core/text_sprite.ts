@@ -26,7 +26,7 @@ export class TextSprite extends Sprite {
 
   constructor(private readonly style: TextStyle) {
     // Drawn over everything, as Label3D's no_depth_test.
-    super(flatOut(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false })));
+    super(flatOut(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false }), "over"));
     this.renderOrder = 10;
     this.userData.noBatch = true;
   }

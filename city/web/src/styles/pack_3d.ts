@@ -226,11 +226,21 @@ export const TRIMMED_PARTS = ["hair_0", "hair_1", "hair_2", "hair_3", "hat_sun",
 
 export interface Lamp {
   index: number;
+  /** Whose it is: a placement's ID, a room's, a tram's, or the piece its hanging lights belong to. */
   of: string;
+  /**
+   * What it is: a placement's own light (Godot's meta `lamp_of`), a room's
+   * glow, one of a tram's, or a style's glow under hanging lights
+   * (`lights_of`).
+   */
+  kind: "placement" | "room" | "tram" | "lights";
+  /** Godot's meta `energy_scale`. */
   scale: number;
   at: Vector3;
   range: number;
-  tram: boolean;
+  /** Where it starts to fade with distance from the camera, in metres (0: it does not), and how far it has (1 whole). */
+  fadeBegin: number;
+  fade: number;
 }
 
 interface Shell {
@@ -281,17 +291,25 @@ interface Player {
   current: string;
 }
 
-/** One of a person's parts shown and hidden on its own: the node, and the meshes drawn for it. */
-interface Part {
+/**
+ * One of a person's parts shown and hidden on its own: the node, the meshes
+ * drawn for it, and what a style draws round them (an ink line).
+ */
+export interface Part {
   node: Object3D;
   drawn: Mesh[];
+  lines: Mesh[];
 }
 
-interface Person {
+export interface Person {
   model: Object3D;
   player: Player | null;
   /** The meshes drawn for its near parts (see core/merge.ts). */
   drawn: Mesh[];
+  /** What a style draws round its near parts (an ink line); shown with them, and only while the body is whole. */
+  lines: Mesh[];
+  /** How opaque the body was last drawn (1 whole). */
+  shown: number;
   /**
    * Its far body (a kit with one): the merged body drawn beyond FAR_M, where
    * the near parts give way. `farShown` says which of the two shows now, and
@@ -641,7 +659,7 @@ export class Pack3D extends StylePack {
    * dressed one (dressFar), as another, shown in their place beyond FAR_M;
    * and its umbrella on its own, since rain opens and shuts it.
    */
-  private drawPerson(person: Person): void {
+  protected drawPerson(person: Person): void {
     const model = person.model;
     const kept = String(model.userData.scenePath ?? "person");
     const farNode = model.userData.farDressed === true ? findChild(model, "far") : null;
@@ -658,7 +676,7 @@ export class Pack3D extends StylePack {
       for (const n of meshNodes(farNode, true)) {
         surfaces.push(...surfacesOf(n));
       }
-      person.far = { node: farNode, drawn: drawMerged(surfaces, kept + "|far") };
+      person.far = { node: farNode, drawn: drawMerged(surfaces, kept + "|far"), lines: [] };
       this.showFar(person, person.farShown);
     }
     if (umbrellaNode !== null) {
@@ -668,7 +686,7 @@ export class Pack3D extends StylePack {
       }
       const open = umbrellaNode.visible;
       // The node stays in the scene; the meshes drawn for it are what is shown and hidden.
-      person.umbrella = { node: umbrellaNode, drawn: drawMerged(surfaces, kept + "|umbrella") };
+      person.umbrella = { node: umbrellaNode, drawn: drawMerged(surfaces, kept + "|umbrella"), lines: [] };
       this.showUmbrella(person, open);
     }
   }
@@ -689,6 +707,15 @@ export class Pack3D extends StylePack {
     }
     for (const m of person.far?.drawn ?? []) {
       m.visible = far;
+    }
+    // A faded body is drawn without its line; so is a far body behind a
+    // far tram's glass, where the line is one nobody sees.
+    const whole = person.shown >= 1;
+    for (const m of person.lines) {
+      m.visible = !far && whole;
+    }
+    for (const m of person.far?.lines ?? []) {
+      m.visible = far && whole && person.aboard !== true;
     }
     // The umbrella is a near part: it gives way with them.
     for (const m of person.umbrella?.drawn ?? []) {
@@ -1093,14 +1120,14 @@ export class Pack3D extends StylePack {
     if (findChild(node, "light") === null) {
       return;
     }
-    this.addLamp(KitTown.lightPoint(node), 8.0, { r: 1.0, g: 0.85, b: 0.55 }, id);
+    this.addLamp(KitTown.lightPoint(node), 8.0, { r: 1.0, g: 0.85, b: 0.55 }, id, "placement");
   }
 
   /** One of Godot's OmniLight3Ds, as a lamp in the grid (see core/lit.ts). */
-  protected addLamp(at: Vector3, range: number, c: Rgb, of: string, tram = false): number {
+  protected addLamp(at: Vector3, range: number, c: Rgb, of: string, kind: Lamp["kind"] = "room"): number {
     const index = (this.lampGrid as LampGrid).add(at, range, colour(c));
     if (index >= 0) {
-      this.lamps.push({ index, of, scale: 1, at: at.clone(), range, tram });
+      this.lamps.push({ index, of, kind, scale: 1, at: at.clone(), range, fadeBegin: 0, fade: 1 });
     }
     return index;
   }
@@ -1247,7 +1274,7 @@ export class Pack3D extends StylePack {
   }
 
   /** Every surface of every mesh node under `node`. */
-  private static surfacesUnder(node: Object3D): Mesh[] {
+  protected static surfacesUnder(node: Object3D): Mesh[] {
     const out: Mesh[] = [];
     for (const n of meshNodes(node, true)) {
       out.push(...surfacesOf(n));
@@ -2007,11 +2034,11 @@ export class Pack3D extends StylePack {
 
   // ---- Occupants ----
 
-  private isAgent(view: Dict): boolean {
+  protected isAgent(view: Dict): boolean {
     return ["GuildAgent", "CityRoleAgent", "PersonalAgent"].includes(StylePack.occupantKey(view));
   }
 
-  private pickColour(list: readonly string[], key: number, fallback: string): Rgb {
+  protected pickColour(list: readonly string[], key: number, fallback: string): Rgb {
     if (list.length === 0) {
       return this.rgb(fallback);
     }
@@ -2092,7 +2119,7 @@ export class Pack3D extends StylePack {
       this.owed.set(id, (hashString(id) % 97) / 97.0 / ANIM_MAX_HZ);
     }
     // Presence shows as an icon, or as a glyph where a style has no icons.
-    const icon = unbatched(new Sprite(flatOut(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false }))));
+    const icon = unbatched(new Sprite(flatOut(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false }), "over")));
     icon.name = "Icon";
     icon.position.set(0, 2.25, 0);
     icon.renderOrder = 10;
@@ -2109,7 +2136,7 @@ export class Pack3D extends StylePack {
     label.visible = false;
     root.add(label);
     this.labels.set(id, label);
-    this.people.set(id, { model, player, drawn: [], far: null, farShown: false, aboard: null, umbrella: null, icon, glyph, own: 1, castBefore: null });
+    this.people.set(id, { model, player, drawn: [], lines: [], shown: 1, far: null, farShown: false, aboard: null, umbrella: null, icon, glyph, own: 1, castBefore: null });
     return root;
   }
 
@@ -2118,7 +2145,7 @@ export class Pack3D extends StylePack {
     return this.people.get(id);
   }
 
-  private paint(model: Object3D, part: string, c: Rgb): void {
+  protected paint(model: Object3D, part: string, c: Rgb): void {
     const n = findChild(model, part);
     if (n === null) {
       return;
@@ -2198,7 +2225,7 @@ export class Pack3D extends StylePack {
     }
   }
 
-  private show(model: Object3D, part: string, on: boolean): void {
+  protected show(model: Object3D, part: string, on: boolean): void {
     const n = findChild(model, part);
     if (n !== null) {
       n.visible = on;
@@ -2344,6 +2371,10 @@ export class Pack3D extends StylePack {
    */
   protected fadeBody(person: Person, opacity: number): void {
     setOpacity(Pack3D.bodyOf(person), opacity);
+    person.shown = opacity;
+    if (person.lines.length > 0 || (person.far?.lines.length ?? 0) > 0) {
+      this.showFar(person, person.farShown);
+    }
   }
 
   override setSelected(id: string): void {
@@ -2563,16 +2594,10 @@ export class Pack3D extends StylePack {
       this.env.glow_enabled = lit_;
     }
     const lampEnergy = Number(this.style.lamp_energy ?? 2.4);
-    const tramGlows = new Set<number>();
-    for (const t of this.trams.values()) {
-      for (const g of t.glows) {
-        tramGlows.add(g);
-      }
-    }
     for (const lamp of this.lamps) {
       // A dark lamp costs nothing: it is left out of the grid.
-      if (!tramGlows.has(lamp.index)) {
-        this.lampGrid?.setEnergy(lamp.index, lit_ ? lampEnergy * lamp.scale : 0.0);
+      if (lamp.kind !== "tram") {
+        this.lampGrid?.setEnergy(lamp.index, lit_ ? lampEnergy * lamp.scale * lamp.fade : 0.0);
       }
     }
     if (this.town !== null) {
@@ -2825,7 +2850,7 @@ export class Pack3D extends StylePack {
     const quad = new PlaneGeometry(0.5, 3.0);
     // Flat on the ground, its length along z (a QuadMesh facing up).
     quad.rotateX(-Math.PI / 2);
-    const lamps = this.lamps.filter((lamp) => !lamp.tram);
+    const lamps = this.lamps.filter((lamp) => lamp.kind !== "tram");
     const bases = new Float32Array(lamps.length * 3);
     lamps.forEach((lamp, k) => {
       const base = new Vector3(lamp.at.x, 0.03, lamp.at.z);
@@ -3229,7 +3254,7 @@ void main() {
     for (let k = 0; k < 3; k++) {
       const at = new Vector3((-length * (1.0 + 2.0 * k)) / 6.0, floorM + 1.9, 0);
       t.glowAt.push(at);
-      t.glows.push(this.addLamp(at, TRAM_GLOW_RANGE_M, { r: 1.0, g: 0.86, b: 0.64 }, id, true));
+      t.glows.push(this.addLamp(at, TRAM_GLOW_RANGE_M, { r: 1.0, g: 0.86, b: 0.64 }, id, "tram"));
     }
     this.trams.set(id, t);
     this.lightTram(t);

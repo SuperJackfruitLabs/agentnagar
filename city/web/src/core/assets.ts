@@ -33,14 +33,13 @@ function decodes(): boolean {
   return typeof createImageBitmap === "function";
 }
 
-/** Stands in for the loader's own texture loader where no picture can be decoded. */
-const EMPTY_PICTURES = {
-  load(_url: string, onLoad: (texture: Texture) => void): Texture {
-    const texture = new Texture();
-    onLoad(texture);
-    return texture;
-  },
-};
+/** A kit's picture where none can be decoded: a texture with nothing in it, turned as the loader turns its own. */
+function emptyPicture(): Texture {
+  const texture = new Texture();
+  texture.flipY = false;
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
 
 export class Assets {
   private readonly loaded = new Map<string, Loaded>();
@@ -67,10 +66,8 @@ export class Assets {
   async preload(paths: Iterable<string>): Promise<void> {
     const loader = new GLTFLoader();
     if (!decodes()) {
-      loader.register((parser) => {
-        (parser as unknown as { textureLoader: unknown }).textureLoader = EMPTY_PICTURES;
-        return { name: "CITY_empty_pictures" };
-      });
+      // The loader is told each of a file's pictures itself, and never asks the page for one.
+      loader.register(() => ({ name: "CITY_empty_pictures", loadTexture: (): Promise<Texture> => Promise.resolve(emptyPicture()) }));
     }
     const wanted = [...new Set(paths)].filter((p) => !this.loaded.has(p) && !this.pictures.has(p) && !this.failed.has(p));
     await Promise.all(

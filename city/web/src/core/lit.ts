@@ -369,9 +369,20 @@ const FRAGMENT_SKY = /* glsl */ `
 	float cityDown = clamp( - cityMirror.y + citySpread * 0.5, 0.0, 1.0 );
 	vec3 cityBelow = mix( cityGroundHorizon, cityGroundBottom, clamp( 1.0 - pow( 1.0 - cityDown, 1.0 / 0.02 ), 0.0, 1.0 ) );
 	vec3 cityMirrored = mix( cityBelow, cityAbove, smoothstep( - citySpread, citySpread, cityMirror.y ) );
-	reflectedLight.indirectSpecular += cityMirrored * EnvironmentBRDF( geometryNormal, geometryViewDir, material.specularColor, material.specularF90, material.roughness );
+	// Godot dims what a surface mirrors where the ambient light is dim (its
+	// specular occlusion: eight times the ambient light's luminance, no more
+	// than one), and less so the more of a mirror the surface is.
+	float cityDim = min( dot( ambientLightColor * RECIPROCAL_PI, vec3( 0.3, 0.59, 0.11 ) ) * 8.0, 1.0 );
+	cityDim = max( min( ( 1.0 - roughnessFactor ) * metalnessFactor * cityDim * 10.0, 1.0 ), cityDim );
+	reflectedLight.indirectSpecular += cityMirrored * CITY_MIRRORS * cityDim;
 }
 `;
+
+// How much of the sky a surface mirrors. Lit as usual, Three.js's own
+// measure for its roughness; shaded toon, Godot's simpler rule (its
+// scene shader, under DIFFUSE_TOON): only metal mirrors, in its own colour.
+const MIRRORS_LIT = "EnvironmentBRDF( geometryNormal, geometryViewDir, material.specularColor, material.specularF90, material.roughness )";
+const MIRRORS_TOON = "( metalnessFactor * diffuseColor.rgb )";
 
 // Godot's get_omni_attenuation with a decay of one, and its lights laid
 // through Three.js's own surface model.
@@ -432,7 +443,8 @@ layout( location = 1 ) out highp vec4 pc_cityNormal;
 // roughness either side of the terminator, and the highlight as a soft
 // blob written to the diffuse light, so it takes the surface's colour.
 // Three.js hands a light's colour over already multiplied by pi and by
-// its shadow, as Godot's light_color times attenuation is.
+// its shadow, as Godot's light_color times attenuation is; and the
+// surface's colour less what its metal takes is `diffuseContribution`.
 const TOON_PARS = /* glsl */ `
 void RE_Direct_CityToon( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
 	float cityNdotL = dot( geometryNormal, directLight.direction );
@@ -441,7 +453,7 @@ void RE_Direct_CityToon( const in IncidentLight directLight, const in vec3 geome
 	float cityMid = 1.0 - roughness;
 	cityMid *= cityMid;
 	float cityBlob = smoothstep( cityMid - roughness * 0.5, cityMid + roughness * 0.5, dot( cityR, geometryViewDir ) ) * cityMid;
-	reflectedLight.directDiffuse += directLight.color * ( cityStep + cityBlob ) * material.diffuseColor;
+	reflectedLight.directDiffuse += directLight.color * ( cityStep + cityBlob ) * material.diffuseContribution;
 }
 #undef RE_Direct
 #define RE_Direct RE_Direct_CityToon
@@ -453,7 +465,7 @@ const TOON_RIM_FRAGMENT = /* glsl */ `
 #if NUM_DIR_LIGHTS > 0
 {
 	float cityRim = pow( max( 1e-4, 1.0 - max( dot( geometryNormal, geometryViewDir ), 1e-4 ) ), max( 0.0, ( 1.0 - roughness ) * 16.0 ) );
-	reflectedLight.directDiffuse += cityRim * ${TOON_RIM} * mix( vec3( 1.0 ), diffuseColor.rgb, ${TOON_RIM_TINT} ) * directionalLights[ 0 ].color * material.diffuseColor;
+	reflectedLight.directDiffuse += cityRim * ${TOON_RIM} * mix( vec3( 1.0 ), diffuseColor.rgb, ${TOON_RIM_TINT} ) * directionalLights[ 0 ].color * material.diffuseContribution;
 }
 #endif
 `;
@@ -467,11 +479,12 @@ const TOON_RIM_FRAGMENT = /* glsl */ `
  */
 export function lit<T extends MeshStandardMaterial>(m: T, spring: SpringConstants | null = null, toon = false): T {
   m.fog = false;
+  springs.set(m, spring);
   m.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms): void => {
     Object.assign(shader.uniforms, lamps, haze, skyColours);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\n" + FRAGMENT_PARS)
-      .replace("#include <lights_fragment_begin>", "#include <lights_fragment_begin>\n" + FRAGMENT_LAMPS + (toon ? TOON_RIM_FRAGMENT : "") + FRAGMENT_SKY)
+      .replace("#include <lights_fragment_begin>", "#include <lights_fragment_begin>\n" + FRAGMENT_LAMPS + (toon ? TOON_RIM_FRAGMENT : "") + FRAGMENT_SKY.replace("CITY_MIRRORS", toon ? MIRRORS_TOON : MIRRORS_LIT))
       .replace("#include <tonemapping_fragment>", FRAGMENT_FOG + "\n#include <tonemapping_fragment>");
     if (toon) {
       // What is blended over the picture leaves the directions under it be.
@@ -497,6 +510,13 @@ export function lit<T extends MeshStandardMaterial>(m: T, spring: SpringConstant
   return m;
 }
 
+const springs = new WeakMap<Material, SpringConstants | null>();
+
+/** The spring `m` sways with (see `lit`), or null. */
+export function springOf(m: Material): SpringConstants | null {
+  return springs.get(m) ?? null;
+}
+
 /** Whether `m` is shaded toon (see `lit`). */
 export function isToon(m: Material): boolean {
   return m.userData.toon === true;
@@ -504,20 +524,23 @@ export function isToon(m: Material): boolean {
 
 /**
  * Gives a material that is not lit here (a sprite, a line, the sky) the
- * second output the toon materials write, left as it is under it
- * (`whole` false) or as facing the eye (`whole` true): a picture that
- * keeps the surfaces' directions is then never left with one unwritten.
+ * second output the toon materials write: a picture that keeps the
+ * surfaces' directions is then never left with one unwritten. By `mode`
+ * the output is left as it is under what is drawn ("under": rain, light
+ * added over the picture), set as facing the eye ("whole": the sky), or
+ * marked as something no line is to be inked over ("over": a name tag, a
+ * presence icon, as far as it covers what is behind it).
  */
-export function flatOut<T extends Material>(m: T, whole = false): T {
+export function flatOut<T extends Material>(m: T, mode: "under" | "whole" | "over" = "under"): T {
   const before = m.onBeforeCompile;
+  const out = mode === "whole" ? "vec4( 0.5, 0.5, 1.0, 1.0 )" : mode === "over" ? "vec4( 0.5, 0.5, 0.5, gl_FragColor.a )" : "vec4( 0.5, 0.5, 1.0, 0.0 )";
   m.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms, renderer): void => {
     before.call(m, shader, renderer);
     const at = shader.fragmentShader.lastIndexOf("}");
-    shader.fragmentShader =
-      shader.fragmentShader.slice(0, at).replace("void main()", NORMAL_OUT_PARS + "void main()") + `\tpc_cityNormal = vec4( 0.5, 0.5, 1.0, ${whole ? "1.0" : "0.0"} );\n}` + shader.fragmentShader.slice(at + 1);
+    shader.fragmentShader = shader.fragmentShader.slice(0, at).replace("void main()", NORMAL_OUT_PARS + "void main()") + `\tpc_cityNormal = ${out};\n}` + shader.fragmentShader.slice(at + 1);
   };
   const key = m.customProgramCacheKey;
-  m.customProgramCacheKey = (): string => key.call(m) + "|flat-out";
+  m.customProgramCacheKey = (): string => key.call(m) + "|flat-" + mode;
   return m;
 }
 
