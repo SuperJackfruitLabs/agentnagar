@@ -13,6 +13,8 @@
 // `capture` is not a browser option (the capture tool drives the page), and
 // the options of later phases are parsed but not yet acted on: `notSupported`
 // names them, so the page can say so rather than ignore them silently.
+// Since W4 the page acts on `as`, `look`, `dev`, `title`, `open-menu` and
+// `fps` (main.ts).
 
 export interface Options {
   style: string;
@@ -166,9 +168,8 @@ export function unknown(args: readonly string[]): string[] {
 
 /**
  * What of `args` this phase of the web client parses but does not act on
- * yet, each as a line to show: the player, first person, the title, menus,
- * the map, the developer panel and the frame cap come in later phases, and
- * `capture` is the capture tool's work in a browser.
+ * yet, each as a line to show: first person and the map come in later
+ * phases, and `capture` is the capture tool's work in a browser.
  */
 export function notSupported(args: readonly string[], styles: readonly string[]): string[] {
   const out: string[] = [];
@@ -179,14 +180,6 @@ export function notSupported(args: readonly string[], styles: readonly string[])
     const name = a.slice(2).split("=")[0];
     const value = a.includes("=") ? a.slice(a.indexOf("=") + 1) : "";
     switch (name) {
-      case "as":
-        if (value !== "none") {
-          out.push(`as=${value}: joining as a player is not in this build yet; watching instead`);
-        }
-        break;
-      case "look":
-        out.push("look: the player's look is not in this build yet");
-        break;
       case "fpv":
       case "fpv-in-2d":
         out.push(`${name}: first person is not in this build yet`);
@@ -199,21 +192,9 @@ export function notSupported(args: readonly string[], styles: readonly string[])
       case "capture":
         out.push("capture: not a browser option; the capture tool drives the page (tools/capture.mjs)");
         break;
-      case "dev":
-        out.push("dev: the developer panel is not in this build yet; its keys act (P pause, . step, + and - speed, T G Y cameras, X open all, C roofs, N names, V viewer)");
-        break;
-      case "title":
-        out.push("title: the title screen is not in this build yet");
-        break;
-      case "open-menu":
-        out.push("open-menu: the game menu is not in this build yet");
-        break;
       case "map":
       case "place":
         out.push(`${name}: the map is not in this build yet`);
-        break;
-      case "fps":
-        out.push("fps: a browser paces its own frames; the frame cap is not in this build");
         break;
       case "style":
         if (value !== "" && !styles.includes(value)) {

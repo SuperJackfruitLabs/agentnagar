@@ -14,6 +14,7 @@ import { Motion } from "../src/core/motion";
 import { SceneModel } from "../src/core/scene_model";
 import { StyleHost } from "../src/core/style_host";
 import { parse } from "../src/core/args";
+import { MemoryStore, Settings } from "../src/core/ui/settings";
 import { Main } from "../src/main";
 import { WorldDriver } from "../src/core/world_driver";
 import { StylePack } from "../src/styles/style_pack";
@@ -171,4 +172,43 @@ export function sampleFiles(): SampleFiles {
       }
     },
   };
+}
+
+/** Every style pack's folder, in no order (the Godot project's styles). */
+export const STYLE_DIRS = ["voxel", "lowpoly_tropical", "anime_cel", "neon_noir", "solarpunk", "pixel_art"];
+
+/**
+ * main.ts booted in a page (a test's DOM: a file that uses this runs with
+ * `// @vitest-environment happy-dom`) on the district with launch options
+ * `args`, as main.gd's boot runs: settings kept in memory (`store`, empty
+ * unless given), the interface built in the document's body, the world
+ * started, and the rest of the boot (`begin`: joining, the title or play,
+ * the menu). Every pack of `extraStyles` is registered too, with its own
+ * style.json and the voxel pack standing in to draw it, so the screens
+ * that list styles list them: its name, order and `ui` block over the voxel
+ * pack's style.json, so the voxel pack can draw it.
+ */
+export async function bootedMainInPage(args: readonly string[], options: { store?: MemoryStore; forTool?: boolean; extraStyles?: readonly string[]; begin?: boolean } = {}): Promise<Main> {
+  document.body.replaceChildren();
+  const main = new Main(null, document.body);
+  main.settings = new Settings(options.store ?? new MemoryStore());
+  main.options = parse(args);
+  main.forTool = options.forTool ?? false;
+  main.startInterface();
+  main.host.register("voxel", () => new VoxelPack());
+  main.host.setStyle("voxel", styleJson("voxel"), assetsOf("voxel"));
+  for (const dir of options.extraStyles ?? []) {
+    main.host.register(dir, () => new VoxelPack());
+    const own = styleJson(dir);
+    main.host.setStyle(dir, { ...styleJson("voxel"), name: own.name, order: own.order, ui: own.ui }, assetsOf("voxel"));
+  }
+  await main.host.prepare("voxel");
+  main.styles = main.host.discover();
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed())) {
+    throw new Error("the world did not start");
+  }
+  if (options.begin !== false) {
+    main.begin();
+  }
+  return main;
 }

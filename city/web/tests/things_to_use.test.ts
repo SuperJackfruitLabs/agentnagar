@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // Follows city/godot/tests/test_things_to_use.gd, for the 3D styles' half
 // of it as the voxel style draws it (the web client has that style alone):
 // the noticeboard, plaque, kiosk, steps, low wall, fountain and meadow come

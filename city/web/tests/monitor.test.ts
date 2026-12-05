@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // Follows city/godot/tests/test_monitor.gd, for what this phase has of the
 // in-world monitor (src/core/station/monitor.ts): every workstation's
 // screen shows "idle", or "in use" where its seat is occupied, as the
