@@ -14,7 +14,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "notices": "python3 ../scripts/third_party_notices.py --web --check"
+    "notices": "python3 ../scripts/third_party_notices.py --web --check",
+    "measure": "node tools/measure.mjs"
   },
   "dependencies": {
     "three": "0.187.0"
