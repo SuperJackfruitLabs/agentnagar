@@ -275,10 +275,16 @@ precedence = "override"
 SPDX-FileCopyrightText = "2010-2014 Emscripten authors"
 SPDX-License-Identifier = "MIT"
 
+[[annotations]]
+path = "city/packaging/licenses/three/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2010-2026 three.js authors"
+SPDX-License-Identifier = "MIT"
+
 # The generated third-party notices only reproduce each component's own
 # notice and licence text; no rights are claimed in the compilation.
 [[annotations]]
-path = "THIRD-PARTY-NOTICES.txt"
+path = ["THIRD-PARTY-NOTICES.txt", "city/web/THIRD-PARTY-NOTICES.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = "NONE: the notices it reproduces belong to the holders it names"
 SPDX-License-Identifier = "CC0-1.0"

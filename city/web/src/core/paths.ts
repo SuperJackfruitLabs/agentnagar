@@ -5,7 +5,8 @@
 // city/godot/styles. In development the dev server serves those folders at
 // these addresses, and a build copies what is loaded at run time beside the
 // page (see vite.config.ts), so the addresses are the same either way. The
-// licence texts of paths.gd come with the About screen, in a later phase.
+// licence texts of paths.gd are read by the About screen from `licenses/`
+// (screens/about.ts's licencePaths), which the build fills.
 
 /** The page's own folder, with a trailing slash. */
 export function base(): string {

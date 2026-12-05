@@ -6,11 +6,33 @@
 // folders as they are; a build copies beside the page only what is loaded
 // at run time (tools/pack_files.ts).
 
+import { execFileSync } from "node:child_process";
 import { copyFileSync, createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
-import { ROOTS, SERVED, siteFiles } from "./tools/pack_files.ts";
+import { CITY, LICENCES, ROOTS, SERVED, siteFiles } from "./tools/pack_files.ts";
+
+/**
+ * The version a build is made as, from where the Godot packages take
+ * theirs (city/scripts/package.sh's `version`): CITY_VERSION when it is
+ * set, else `git describe --tags --always --dirty` of the checkout, with
+ * "/" made "-"; "" when neither gives one. The About screen shows it, and
+ * links the source at that tag or commit.
+ */
+function cityVersion(): string {
+  const given = process.env.CITY_VERSION ?? "";
+  if (given !== "") {
+    return given;
+  }
+  try {
+    return execFileSync("git", ["-C", CITY, "describe", "--tags", "--always", "--dirty"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      .trim()
+      .replaceAll("/", "-");
+  } catch {
+    return "";
+  }
+}
 
 function cityFiles(): Plugin {
   let outDir = "dist";
@@ -23,6 +45,14 @@ function cityFiles(): Plugin {
       server.middlewares.use((req, res, next) => {
         const url = decodeURIComponent((req.url ?? "").split("?")[0]);
         const [, root, ...rest] = url.split("/");
+        // The licence texts, which the build copies into licenses/.
+        const licence = root === "licenses" && rest.length === 1 ? LICENCES[rest[0]] : undefined;
+        if (licence !== undefined && existsSync(licence)) {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache");
+          createReadStream(licence).pipe(res);
+          return;
+        }
         const base = ROOTS[root];
         const type = SERVED[extname(url)];
         if (base === undefined || rest.length === 0 || type === undefined) {
@@ -60,10 +90,13 @@ function cityFiles(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   // Relative, so the built folder works wherever it is served from.
   base: "./",
   plugins: [cityFiles()],
+  // A build carries its version (core/ui/screens/about.ts); the dev server
+  // and the tests are a development build, as the Godot editor's run is.
+  define: command === "build" ? { "import.meta.env.VITE_CITY_VERSION": JSON.stringify(cityVersion()) } : {},
   build: {
     target: "es2022",
     // The client, Three.js and the shared code are one file; each style's
@@ -90,4 +123,4 @@ export default defineConfig({
     environment: "node",
     testTimeout: 60000,
   },
-});
+}));

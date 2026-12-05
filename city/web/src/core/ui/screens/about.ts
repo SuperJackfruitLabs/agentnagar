@@ -11,9 +11,17 @@
 // the text, up and down scroll it a line, and leave it only at its top or
 // its end; left and right, and Page Up and Page Down, scroll it a page.
 // The texts are read from the site's copies (`licenses/`, as a package
-// stages them); with neither, the view says where the full ones are and,
-// for the notices, shows the licence of the library that draws the city
-// (Three.js), which this client carries as Godot carries its engine's.
+// stages them): the build copies the repository's LICENSE there, and the
+// web build's own notices (city/web/THIRD-PARTY-NOTICES.txt, which
+// city/scripts/third_party_notices.py --web writes: Three.js, the crates
+// in the world's module, the fonts); the dev server serves the same. With
+// neither, the view says where the full ones are and, for the notices,
+// shows the licence of the library that draws the city (Three.js), which
+// this client carries as Godot carries its engine's.
+//
+// The version is the build's (vite.config.ts takes it as the Godot
+// packages do: CITY_VERSION, else `git describe`); the dev server and the
+// tests are a development build.
 
 import { KEY, JOY, isActionPressed, isEcho, isPressed } from "../../input_router";
 import type { InputEvent } from "../../input_router";
@@ -39,7 +47,7 @@ export const TEXT_MIN_HEIGHT = 64.0;
 /** The text's size, before the text-size setting. */
 export const TEXT_SIZE = 16;
 
-/** The version this build was made as (set by the build), or "" for a development build. */
+/** The version this build was made as (set by vite.config.ts's build), or "" for a development build. */
 const BUILD_VERSION: string = (import.meta.env?.VITE_CITY_VERSION as string | undefined) ?? "";
 
 /** Three.js's licence, as its package carries it: the engine of this client. */

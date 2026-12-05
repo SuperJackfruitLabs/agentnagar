@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Writes THIRD-PARTY-NOTICES.txt at the repository root: the licences of
-everything third-party that ships inside an Agentnagar package.
+everything third-party that ships inside an Agentnagar package. With --web,
+writes city/web/THIRD-PARTY-NOTICES.txt instead: the same for the browser
+client's build (see "The web build" below).
 
-  city/scripts/third_party_notices.py            write the file
-  city/scripts/third_party_notices.py --check    fail if it is out of date
-  city/scripts/third_party_notices.py --output F write somewhere else
+  city/scripts/third_party_notices.py                  write the file
+  city/scripts/third_party_notices.py --check          fail if it is out of date
+  city/scripts/third_party_notices.py --output F       write somewhere else
+  city/scripts/third_party_notices.py --web [--check]  the web build's notices
 
 A package holds three kinds of third-party material, and each has a section:
 
@@ -21,6 +24,26 @@ A package holds three kinds of third-party material, and each has a section:
 - the Rust standard library the extension links, and the Emscripten runtime
   of the web build, with licence files pinned in city/packaging/licenses/.
 
+The web build (city/web, built with `npm run build`) ships other things, and
+its notices say only what it ships:
+
+- Three.js, its one run-time dependency: the version from
+  city/web/package-lock.json and the licence pinned in
+  city/packaging/licenses/three/ (checked against the installed package's
+  when city/web/node_modules is there). Every package the lock file does not
+  mark as a development dependency must be named here, or the script stops:
+  Vite, Vitest, TypeScript and the rest build and test the site and are not
+  in it;
+- the Rust crates compiled into city_web.wasm (the city-web crate for
+  wasm32-unknown-unknown, normal and build dependencies), with the Rust
+  standard library it links;
+- the fonts the style packs main.ts registers load for the interface (each
+  style.json's ui.font_display and ui.font_body, as tools/pack_files.ts
+  copies them), with the licence file beside each.
+
+The build copies the result, with LICENSE, into dist/licenses/, where the
+About screen reads both.
+
 Needs cargo and the crates' sources (cargo fetches them if they are missing).
 The output names no local path, so it is the same on every machine.
 """
@@ -35,6 +58,9 @@ import sys
 CITY = Path(__file__).resolve().parent.parent
 ROOT = CITY.parent
 OUTPUT = ROOT / 'THIRD-PARTY-NOTICES.txt'
+WEB = CITY / 'web'
+WEB_OUTPUT = WEB / 'THIRD-PARTY-NOTICES.txt'
+THREE_LICENCE = CITY / 'packaging' / 'licenses' / 'three' / 'LICENSE'
 GODOT_LICENCES = CITY / 'packaging' / 'licenses' / 'godot'
 RUST_LICENCES = CITY / 'packaging' / 'licenses' / 'rust'
 EMSCRIPTEN_LICENCE = CITY / 'packaging' / 'licenses' / 'emscripten' / 'LICENSE'
@@ -46,6 +72,8 @@ RUST = '1.95.0'
 SOURCE = 'https://github.com/SuperJackfruitLabs/agentnagar'
 HOLDER = 'Super Jackfruit Labs (OPC) Private Limited'
 EXTENSION = 'city-godot'
+WEB_MODULE = 'city-web'
+WEB_TARGET = 'wasm32-unknown-unknown'
 LICENCE_FILE = re.compile(r'^(licen[cs]e|copying|notice|unlicense|copyright)([-_.].*)?$', re.I)
 RULE = '=' * 78
 MIT_BODY = """Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -85,9 +113,10 @@ def cargo(*args):
     return subprocess.run(['cargo', *args], cwd=CITY, check=True, capture_output=True, text=True).stdout
 
 
-def shipped_crates():
-    """(name, version) of every third-party crate in the extension, all platforms."""
-    tree = cargo('tree', '--locked', '-p', EXTENSION, '-e', 'normal,build', '--target', 'all',
+def shipped_crates(package=EXTENSION, target='all'):
+    """(name, version) of every third-party crate in `package` (the extension,
+    all platforms, unless told otherwise)."""
+    tree = cargo('tree', '--locked', '-p', package, '-e', 'normal,build', '--target', target,
                  '--prefix', 'none', '-f', '{p}')
     crates = set()
     for line in tree.splitlines():
@@ -156,8 +185,22 @@ def crate_sections(crates, packages):
     lines += ['', '-' * 78, 'Mozilla Public License Version 2.0', '-' * 78, '', read(GODOT_LICENCES.parent / 'MPL-2.0.txt'), '']
 
     lines += heading('3. Rust crates in the city-godot extension')
+    lines += rust_std('The extension')
     lines += [
-        'The extension also statically links the Rust standard library (std,',
+        'The extension library (libcity_godot / city_godot) is built from these',
+        'crates, unmodified from crates.io: linked into it, or run while it is',
+        'compiled (macros and build scripts). Where a crate offers a choice of',
+        'licences ("A OR B"), every licence file it publishes is reproduced.',
+        '',
+    ]
+    lines += crate_licences(others, '3')
+    return lines
+
+
+def rust_std(what):
+    """The Rust standard library's notice, for `what` links it."""
+    return [
+        f'{what} also statically links the Rust standard library (std,',
         'core, alloc and the crates they build on) of the Rust release it is',
         f'compiled with ({RUST} or later): Copyright The Rust Project Contributors,',
         'licensed MIT OR Apache-2.0. Its licence files follow; its COPYRIGHT file',
@@ -167,12 +210,13 @@ def crate_sections(crates, packages):
         read(RUST_LICENCES / 'LICENSE-MIT'), '',
         '-' * 78, f'Rust standard library {RUST}: LICENSE-APACHE', '-' * 78, '',
         read(RUST_LICENCES / 'LICENSE-APACHE'), '',
-        'The extension library (libcity_godot / city_godot) is built from these',
-        'crates, unmodified from crates.io: linked into it, or run while it is',
-        'compiled (macros and build scripts). Where a crate offers a choice of',
-        'licences ("A OR B"), every licence file it publishes is reproduced.',
-        '',
     ]
+
+
+def crate_licences(others, section):
+    """Each crate of `others` named, then every licence text they publish,
+    numbered under `section`."""
+    lines = []
     for package in others:
         authors = ', '.join(re.sub(r'\s*<[^>]*>', '', a) for a in package.get('authors') or []) or 'its authors'
         lines.append(f'  {package["name"]} {package["version"]}  ({package["license"]})')
@@ -202,7 +246,7 @@ def crate_sections(crates, packages):
             texts[digest]['uses'].append(f'{label} ({name})')
     for number, digest in enumerate(order, 1):
         entry = texts[digest]
-        lines += ['-' * 78, f'3.{number}. Applies to:']
+        lines += ['-' * 78, f'{section}.{number}. Applies to:']
         lines += [f'  {use}' for use in entry['uses']]
         lines += ['-' * 78, '', entry['text'], '']
     return lines
@@ -229,10 +273,16 @@ def font_section():
         family = licence.name[:-len('-OFL.txt')]
         fonts = sorted(p.name for p in licence.parent.iterdir()
                        if p.name.startswith(f'{family}-') and p.suffix in ('.ttf', '.otf', '.woff', '.woff2'))
-        pack = licence.parent.parent.parent.name
-        lines += ['-' * 78, f'{family}: {", ".join(fonts)} (style pack {pack})',
-                  'SIL Open Font License 1.1', '-' * 78, '', read(licence), '']
+        lines += ofl_block(licence, fonts)
     return lines
+
+
+def ofl_block(licence, fonts):
+    """One font family's heading and its OFL text."""
+    family = licence.name[:-len('-OFL.txt')]
+    pack = licence.parent.parent.parent.name
+    return ['-' * 78, f'{family}: {", ".join(fonts)} (style pack {pack})',
+            'SIL Open Font License 1.1', '-' * 78, '', read(licence), '']
 
 
 def platform_section():
@@ -289,17 +339,170 @@ def render():
     return '\n'.join(lines).rstrip('\n') + '\n'
 
 
+# ---- The web build ----
+
+def web_packs():
+    """The style packs main.ts registers, in its order: the packs the web build ships."""
+    main_ts = (WEB / 'src' / 'main.ts').read_text(encoding='utf-8')
+    packs = re.findall(r'registerLoader\("([a-z_]+)"', main_ts)
+    if not packs:
+        sys.exit('third_party_notices: main.ts registers no style pack (registerLoader); has it changed?')
+    return packs
+
+
+def web_fonts():
+    """{licence file: [font files]} for every font the web build's style packs load."""
+    styles = CITY / 'godot' / 'styles'
+    found = {}
+    for pack in web_packs():
+        style = json.loads((styles / pack / 'style.json').read_text(encoding='utf-8'))
+        for key in ('font_display', 'font_body'):
+            res = (style.get('ui') or {}).get(key)
+            if not isinstance(res, str) or not res.startswith('res://styles/'):
+                continue
+            path = styles / res[len('res://styles/'):]
+            if path.suffix == '.tres':
+                named = re.search(r'path="res://styles/([^"]+\.(?:ttf|otf))"', path.read_text(encoding='utf-8'))
+                if named is None:
+                    continue
+                path = styles / named.group(1)
+            if not path.exists():
+                continue
+            family = path.name.split('-')[0]
+            licence = path.parent / f'{family}-OFL.txt'
+            if not licence.exists():
+                sys.exit(f'third_party_notices: {path.relative_to(CITY)} has no {family}-OFL.txt beside it; '
+                         'add its licence (and extend this script if it is not the OFL)')
+            found.setdefault(licence, set()).add(path.name)
+    return {licence: sorted(fonts) for licence, fonts in sorted(found.items())}
+
+
+def web_runtime():
+    """(name, version, licence) of each package the web build ships, from its lock file."""
+    lock = json.loads((WEB / 'package-lock.json').read_text(encoding='utf-8'))
+    shipped = []
+    for path, entry in sorted(lock.get('packages', {}).items()):
+        if path == '' or entry.get('dev'):
+            continue
+        shipped.append((path.split('node_modules/')[-1], entry.get('version', ''), entry.get('license', '')))
+    return shipped
+
+
+def three_section():
+    shipped = web_runtime()
+    others = [name for name, _, _ in shipped if name != 'three']
+    if others:
+        sys.exit(f'third_party_notices: the web build ships {", ".join(others)}, which these notices do not '
+                 'cover; extend the script (only three is a run-time dependency today)')
+    three = [entry for entry in shipped if entry[0] == 'three']
+    if not three:
+        sys.exit('third_party_notices: three is not a run-time dependency in city/web/package-lock.json')
+    _, version, licence = three[0]
+    pinned = read(THREE_LICENCE)
+    installed = WEB / 'node_modules' / 'three' / 'LICENSE'
+    if installed.exists() and read(installed) != pinned:
+        sys.exit(f'third_party_notices: {THREE_LICENCE.relative_to(CITY)} differs from the installed three\'s '
+                 'LICENSE; copy the new one over it')
+    lines = heading(f'1. Three.js {version}')
+    lines += [
+        'The client draws the city with Three.js, used unmodified from npm and',
+        'bundled into the site\'s script files. It is the only third-party',
+        'JavaScript the build carries: the tools that build and test the site',
+        '(Vite, Vitest, TypeScript and their dependencies) are not in it.',
+        '',
+        f'  three {version}  ({licence})  https://www.npmjs.com/package/three/v/{version}',
+        f'    https://github.com/mrdoob/three.js/tree/r{version.split(".")[1]}',
+        '',
+        '-' * 78, f'Three.js {version}: LICENSE', '-' * 78, '',
+        pinned, '',
+    ]
+    return lines
+
+
+def web_crate_section():
+    crates = shipped_crates(WEB_MODULE, WEB_TARGET)
+    packages = metadata()
+    others = []
+    for key in sorted(crates):
+        package = packages.get(key)
+        if package is None:
+            sys.exit(f'third_party_notices: {key[0]} {key[1]} is in the tree but not in cargo metadata')
+        others.append(package)
+    lines = heading('2. Rust crates in the city-web module')
+    lines += [
+        'The city runs in the page as a WebAssembly module, city_web.wasm, built',
+        f'from the city-web crate for {WEB_TARGET}. It has no JavaScript glue and',
+        'imports nothing from the page.',
+        '',
+    ]
+    lines += rust_std('The module')
+    lines += [
+        'The module is built from these crates, unmodified from crates.io:',
+        'linked into it, or run while it is compiled (macros and build',
+        'scripts). Where a crate offers a choice of licences ("A OR B"), every',
+        'licence file it publishes is reproduced.',
+        '',
+    ]
+    lines += crate_licences(others, '2')
+    return lines
+
+
+def web_font_section():
+    lines = heading('3. Fonts')
+    lines += [
+        'The style packs load these fonts for the interface. Each is used under',
+        'the licence reproduced with it, which the site also carries beside the',
+        'font. The fonts are not sold on their own.',
+        '',
+    ]
+    for licence, fonts in web_fonts().items():
+        lines += ofl_block(licence, fonts)
+    return lines
+
+
+def render_web():
+    three_version = next(v for name, v, _ in web_runtime() if name == 'three') if web_runtime() else ''
+    lines = [
+        'Agentnagar for the browser: third-party notices',
+        '',
+        'Generated by city/scripts/third_party_notices.py --web; do not edit by hand.',
+        '',
+        f'Agentnagar is Copyright {HOLDER} and contributors. It is free',
+        'software: you can redistribute it and/or modify it under the terms of the',
+        'GNU Affero General Public License, version 3 only (licenses/LICENSE.txt',
+        'beside the page, LICENSE in the source). Its models, textures and other',
+        'art are under Creative Commons Attribution-ShareAlike 4.0 (COPYING.md in',
+        'the source). It comes with NO WARRANTY. Its source code is at',
+        f'{SOURCE}',
+        '',
+        'The web build also contains the third-party software and fonts below,',
+        'each under its own licence:',
+        '',
+        f'  1. Three.js {three_version}',
+        '  2. Rust crates in the city-web module',
+        '  3. Fonts',
+        '',
+    ]
+    lines += three_section()
+    lines += web_crate_section()
+    lines += web_font_section()
+    return '\n'.join(lines).rstrip('\n') + '\n'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--check', action='store_true', help='fail if the file is not what would be written')
-    parser.add_argument('--output', type=Path, default=OUTPUT, help='the file to write or check')
+    parser.add_argument('--output', type=Path, default=None, help='the file to write or check')
+    parser.add_argument('--web', action='store_true', help="the web build's notices (city/web/THIRD-PARTY-NOTICES.txt)")
     args = parser.parse_args(argv)
-    text = render()
+    if args.output is None:
+        args.output = WEB_OUTPUT if args.web else OUTPUT
+    text = render_web() if args.web else render()
     if args.check:
         current = args.output.read_text(encoding='utf-8') if args.output.exists() else ''
         if current != text:
-            print(f'third_party_notices: {args.output.name} is out of date; run city/scripts/third_party_notices.py',
-                  file=sys.stderr)
+            again = 'city/scripts/third_party_notices.py' + (' --web' if args.web else '')
+            print(f'third_party_notices: {args.output.name} is out of date; run {again}', file=sys.stderr)
             return 1
         print(f'third_party_notices: {args.output.name} is current')
         return 0
