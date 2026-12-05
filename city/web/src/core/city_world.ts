@@ -35,6 +35,23 @@ interface Exports {
   city_world_set_checking(handle: number, on: number): number;
   city_world_violations_json(handle: number): number;
   city_world_replay_json(handle: number): number;
+  // The terminal grid (term_grid.ts): `TermGrid`'s methods.
+  city_term_new(): number;
+  city_term_free(handle: number): number;
+  city_term_setup(handle: number, cols: number, rows: number): number;
+  city_term_feed(handle: number, bp: number, bl: number): number;
+  city_term_resize(handle: number, cols: number, rows: number): number;
+  city_term_size(handle: number): number;
+  city_term_changed_rows(handle: number): number;
+  city_term_row_runs(handle: number, row: number): number;
+  city_term_cursor(handle: number): number;
+  city_term_cursor_visible(handle: number): number;
+  city_term_alternate_screen(handle: number): number;
+  city_term_application_cursor(handle: number): number;
+  city_term_bracketed_paste(handle: number): number;
+  city_term_title(handle: number): number;
+  city_term_scrollback(handle: number, lines: number): number;
+  city_term_scrollback_offset(handle: number): number;
 }
 
 const RESULT_HEADER = 8;
@@ -67,18 +84,19 @@ export class CityModule {
 
   /**
    * Calls `fn` with each string of `args` copied into the module's memory as
-   * (ptr, len), and frees the copies afterwards.
+   * (ptr, len), and frees the copies afterwards. A `Uint8Array` goes in as
+   * its bytes, the same way.
    */
-  call<T>(fn: (...flat: never[]) => T, ...args: (string | number | bigint)[]): T {
+  call<T>(fn: (...flat: never[]) => T, ...args: (string | Uint8Array | number | bigint)[]): T {
     const owned: [number, number][] = [];
     const flat: (number | bigint)[] = [];
     try {
       for (const arg of args) {
-        if (typeof arg !== "string") {
+        if (typeof arg !== "string" && !(arg instanceof Uint8Array)) {
           flat.push(arg);
           continue;
         }
-        const bytes = this.encoder.encode(arg);
+        const bytes = typeof arg === "string" ? this.encoder.encode(arg) : arg;
         const ptr = this.wasm.city_alloc(bytes.length) >>> 0;
         if (ptr === 0) {
           throw new Error("the world module is out of memory");
