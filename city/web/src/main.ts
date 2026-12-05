@@ -59,6 +59,8 @@ export class Main {
   firstFrameMs = -1;
   /** Whether the developer keys act (`?dev`). */
   devKeys = false;
+  /** Whether a style's files are being fetched for a switch (one switch at a time). */
+  private switching = false;
 
   // In play, a projection lands over frames (see WorldDriver.frame), one
   // stage a frame after it arrives: the model takes it, the scene takes the
@@ -105,7 +107,7 @@ export class Main {
     const feedLoading = CityPaths.districtFeed();
     const panelsLoading = Promise.all(PANELS.map((name) => CityPaths.read(`${CityPaths.districtDir()}/${name}`)));
     const tramLayoutLoading = CityPaths.read(`${CityPaths.stylesDir()}/tram_layout.json`);
-    const stylesLoading = this.host.readStyles(CityPaths.read);
+    const stylesLoading = this.host.readStyles(CityPaths.read, options.style);
 
     await stylesLoading;
     this.styles = this.host.discover();
@@ -524,7 +526,7 @@ export class Main {
   /**
    * The developer panel's shortcuts (Godot's F3 panel is not here yet;
    * with `?dev` its keys act): pause, step, speed, the camera presets,
-   * Open all, Roofs, name tags and the next viewer.
+   * Open all, Roofs, name tags, the next viewer, and 1 to 9 for a style.
    */
   private devKey(code: string): void {
     const driver = this.driver;
@@ -571,7 +573,49 @@ export class Main {
         break;
       }
       default:
+        // 1 to 9: the style with that number, by the styles' order.
+        if (/^Digit[1-9]$/.test(code)) {
+          void this.pickStyle(Number(code.slice(5)));
+        }
         break;
+    }
+  }
+
+  /** The style with 1-based `index` among those this build has, if there is one (DevPanel.pick_style). */
+  async pickStyle(index: number): Promise<void> {
+    // Another style is asked for: every style's style.json is read now.
+    await this.host.readStyles(CityPaths.read);
+    this.styles = this.host.discover();
+    if (index >= 1 && index <= this.styles.length) {
+      await this.showStyle(this.styles[index - 1]);
+    }
+  }
+
+  /**
+   * Switches to the style in folder `dir` while the world runs: its files
+   * are fetched, then the host swaps the packs (StyleHost.activate), which
+   * keeps the camera's preset, the viewer and everyone on screen.
+   */
+  async showStyle(dir: string): Promise<void> {
+    if (this.switching) {
+      return;
+    }
+    this.switching = true;
+    try {
+      const failed = await this.host.prepare(dir);
+      if (failed.size > 0) {
+        this.hud.showError(
+          "Some of the style's files did not load:\n" +
+            [...failed]
+              .slice(0, 8)
+              .map(([path, why]) => `${path}: ${why}`)
+              .join("\n"),
+        );
+      }
+      this.loadFonts(dir);
+      this.activate(dir);
+    } finally {
+      this.switching = false;
     }
   }
 

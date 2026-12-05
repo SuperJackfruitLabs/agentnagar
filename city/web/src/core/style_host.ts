@@ -116,12 +116,14 @@ export class StyleHost extends Group {
 
   /**
    * Reads the style.json of every registered pack. `read` gives a file's
-   * text by its address, or "" (see CityPaths.read).
+   * text by its address, or "" (see CityPaths.read). With `only` (a
+   * registered pack's folder) just that pack's is read: a page asked for
+   * one style fetches no other style's files until another is asked for.
    */
-  async readStyles(read: (url: string) => Promise<string>): Promise<void> {
+  async readStyles(read: (url: string) => Promise<string>, only = ""): Promise<void> {
     await Promise.all(
       [...this.registered].map(async ([dir, r]) => {
-        if (r.style !== null) {
+        if (r.style !== null || (only !== "" && this.registered.has(only) && dir !== only)) {
           return;
         }
         try {
