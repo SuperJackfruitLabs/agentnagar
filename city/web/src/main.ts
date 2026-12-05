@@ -159,7 +159,7 @@ export class Main {
   title: TitleScreen | null = null;
   /** The map while it is open, else null or closed. */
   map: MapScreen | null = null;
-  /** The latest projection of the viewer shown, for the map's counts of people inside. */
+  /** The latest projection of the viewer shown, for the map's counts of people inside and for who sits at a desk. */
   lastProjection: Dict = {};
   /** Whether the main view draws no 3D (the map holds it off while it covers the window). */
   disable3d = false;
@@ -183,8 +183,6 @@ export class Main {
   private viewBeforeComputer: unknown = null;
   /** Watch mode's hold: where the watcher stood and who sat at the desk watched, as it opened; {} when not watching. */
   private watching: Dict = {};
-  /** The last projection observed, for who sits at a desk. */
-  private lastProjection: Dict = {};
   /** The player that left on Quit to title, still walking out; joining waits for them to go. */
   private departing = "";
   private joinWaiting = false;
@@ -1328,7 +1326,6 @@ export class Main {
   }
 
   private observe(p: Dict): void {
-    this.lastProjection = p;
     this.trams.observe(p);
     this.monitor.occupy(Main.occupiedDesks(p));
     this.observePlayer(p);

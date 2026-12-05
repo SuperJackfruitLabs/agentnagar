@@ -30,6 +30,7 @@ import { Rect2, Vec2, Xform2, clampf, degToRad, fposmod, hashString, hashVector2
 import { point } from "../../core/motion";
 import type { SpriteSoftSet } from "../../core/soft_contacts";
 import { DOOR_S, STICK_DRAG_PX_PER_S, StylePack } from "../style_pack";
+import type { ScreenShown } from "../style_pack";
 import type { Colour } from "./canvas";
 import {
   AnimatedSprite2D,
@@ -865,11 +866,11 @@ export class PixelArtPack extends StylePack {
     this.addScreen(id);
   }
 
-  protected override drawScreen(id: string, state: string): void {
-    this.drawScreenShown(id, { state, pulse: 0 });
+  protected override drawScreen(id: string, shown: ScreenShown): void {
+    this.drawScreenShown(id, shown);
   }
 
-  /** pack.gd _draw_screen: the glow shown while not idle, lighter at the top of the pulse (W6 gives the pulse). */
+  /** pack.gd _draw_screen: the glow shown while not idle, lighter at the top of the pulse. */
   drawScreenShown(id: string, shown: { state: string; pulse: number }): void {
     const glow = this.screenFaces.get(id);
     if (glow === undefined || glow.parent === null) {
@@ -886,13 +887,13 @@ export class PixelArtPack extends StylePack {
     return this.screenFaces.get(id) ?? null;
   }
 
-  screenPoint(id: string): Vec2 | null {
+  override screenPoint(id: string): Vec2 | null {
     const face = this.screenFaces.has(id) ? this.displayFace(id) : null;
     return face !== null ? face.at : null;
   }
 
   /** W6 fills this: the station computer's overlay on a screen (pack.gd screen_overlay). */
-  screenOverlay(_id: string): Node2D | null {
+  override screenOverlay(_id: string): Node2D | null {
     return null;
   }
 
