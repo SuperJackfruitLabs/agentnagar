@@ -804,20 +804,20 @@ export class PixelArtPack extends StylePack {
   }
 
   /** W5 fills this: a display's text as a compact label on a plate over its face (pack.gd make_surface). */
-  makeSurface(_surface: Dict): Node2D | null {
+  override makeSurface(_surface: Dict): Node2D | null {
     return null;
   }
 
   /** W5 fills this: shows a surface at a level (pack.gd show_surface). */
-  showSurface(_id: string, _level: string): void {}
+  override showSurface(_id: string, _level: string): void {}
 
   /** W5 fills this: what a surface says at a level (pack.gd label_lines). */
   labelLines(_id: string, _level: string): string[] {
     return [];
   }
 
-  /** W5 fills this: the district's plan for the map (pack.gd request_map and its _map_* helpers). */
-  requestMap(_extentM: Rect2, _sizePx: Vec2): void {}
+  // W5 fills the district's plan for the map (pack.gd request_map and its
+  // _map_* helpers); until then the base class answers with a plain picture.
 
   /** W3 fills this: the lamp-yellow arrow over the local player's head (pack.gd make_player_marker). */
   makePlayerMarker(): Node2D | null {
