@@ -145,7 +145,7 @@ export class ComputerScreen extends Screen {
   /** Which device the player last used, for the controller's keyboard note. */
   glyphs: InputGlyphs | null = null;
   /** Where the Work app keeps which agent works at each station (see StationLinks); a test run keeps its own. */
-  linksPath = StationLinks.PATH;
+  linksPath: string = StationLinks.PATH;
   /** The world's module, which the Terminal app's grid runs in. */
   module: CityModule | null = null;
 

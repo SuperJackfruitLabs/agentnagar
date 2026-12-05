@@ -92,7 +92,7 @@ export class WorkApp extends StationApp {
   static readonly NO_BOARD_ACCESS = NO_BOARD_ACCESS;
 
   /** The links' key; tests give their own. */
-  linksPath = StationLinks.PATH;
+  linksPath: string = StationLinks.PATH;
   /** Where the links are kept; tests give their own. */
   linkStorage: LinkStorage | null = pageStorage();
   /** The agent that works at the station, "" for none. */

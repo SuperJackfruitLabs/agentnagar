@@ -42,6 +42,7 @@ import { ComputerScreen } from "./core/station/computer_screen";
 import type { Desk } from "./core/station/computer_screen";
 import { StationMonitor, usersByTarget } from "./core/station/monitor";
 import { SampleSource, TimerClock, loadSampleFiles } from "./core/station/sample_source";
+import type { StationClock } from "./core/station/sample_source";
 import { DESKTOP_ONLY_NOTE } from "./core/station/source";
 import type { StationSource } from "./core/station/source";
 import { StyleHost } from "./core/style_host";
@@ -133,6 +134,8 @@ export class Main {
       return null;
     }
   };
+  /** The sample station's clock: the page's timers in play; tests step their own. */
+  stationClock: StationClock = new TimerClock();
   /** How long the recording took to come, in milliseconds, and how many bytes it was (-1 until it has). */
   stationLoadMs = -1;
   stationLoadBytes = -1;
@@ -1556,7 +1559,7 @@ export class Main {
       }).then((files) => {
         this.stationLoadMs = (typeof performance !== "undefined" ? performance.now() : 0) - began;
         this.stationLoadBytes = bytes;
-        this.stationSourceNow = new SampleSource(files, new TimerClock());
+        this.stationSourceNow = new SampleSource(files, this.stationClock);
         return this.stationSourceNow;
       });
     }
@@ -1623,7 +1626,7 @@ export class Main {
    * longer where it stood (it walked or was moved), or the one it watched
    * no longer sits at the desk.
    */
-  private followWatch(own: Dict): void {
+  followWatch(own: Dict): void {
     if (Object.keys(this.watching).length === 0 || !this.computerOpen() || this.computer === null || !this.computer.watch) {
       return;
     }
