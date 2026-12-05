@@ -14,7 +14,7 @@
 // the options of later phases are parsed but not yet acted on: `notSupported`
 // names them, so the page can say so rather than ignore them silently.
 // Since W4 the page acts on `as`, `look`, `dev`, `title`, `open-menu` and
-// `fps` (main.ts).
+// `fps` (main.ts), and since W3 on `fpv`, `camera=fpv` and `fpv-in-2d`.
 
 export interface Options {
   style: string;
@@ -168,8 +168,8 @@ export function unknown(args: readonly string[]): string[] {
 
 /**
  * What of `args` this phase of the web client parses but does not act on
- * yet, each as a line to show: first person and the map come in later
- * phases, and `capture` is the capture tool's work in a browser.
+ * yet, each as a line to show: the map comes in a later phase, and
+ * `capture` is the capture tool's work in a browser.
  */
 export function notSupported(args: readonly string[], styles: readonly string[]): string[] {
   const out: string[] = [];
@@ -180,15 +180,6 @@ export function notSupported(args: readonly string[], styles: readonly string[])
     const name = a.slice(2).split("=")[0];
     const value = a.includes("=") ? a.slice(a.indexOf("=") + 1) : "";
     switch (name) {
-      case "fpv":
-      case "fpv-in-2d":
-        out.push(`${name}: first person is not in this build yet`);
-        break;
-      case "camera":
-        if (value === "fpv") {
-          out.push("camera=fpv: first person is not in this build yet");
-        }
-        break;
       case "capture":
         out.push("capture: not a browser option; the capture tool drives the page (tools/capture.mjs)");
         break;

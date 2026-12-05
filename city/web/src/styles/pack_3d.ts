@@ -16,9 +16,8 @@
 // and a person as one or two (core/merge.ts).
 //
 // Not carried over yet, each with the phase that brings it: the displays'
-// surfaces and the map's picture (W5); first person, the walls its eye
-// keeps clear of and the player's marker (W3); the station computer's live
-// feed and the view settled behind a chair (W6); clouds, boats, umbrellas,
+// surfaces and the map's picture (W5); the station computer's live feed
+// and the view settled behind a chair (W6); clouds, boats, umbrellas,
 // wet ground and lamp streaks, which the voxel style has none of (W2, with
 // the styles that have them); the far bodies and far trees of kits that
 // have them (W2).
@@ -82,7 +81,8 @@ import { TextSprite } from "../core/text_sprite";
 import { basisOf, rotY, scaled, xform } from "../core/xf";
 import { KitTown, chunksOf } from "./kit_town";
 import { packFiles } from "./pack_files";
-import { DOOR_S, STICK_DRAG_PX_PER_S, StylePack } from "./style_pack";
+import { DOOR_S, SHADOW_ONLY_LAYER, STICK_DRAG_PX_PER_S, StylePack } from "./style_pack";
+import { EYE_HEIGHT, SEATED_EYE } from "../core/fpv_camera";
 
 export const WALL_HEIGHT = 2.4;
 export const LOW_WALL = 0.45;
@@ -135,6 +135,8 @@ export const MEADOW_RANGE_M = 60.0;
  * seat or chair may fill: the collision audit's protected square.
  */
 export const SEAT_SQUARE = new Rect2(-0.25, -0.25, 0.5, 0.5);
+/** The heights the first-person eye passes through, seated to standing and a little over: a wall counts where it stands across them. */
+export const EYE_BAND = new Vec2(SEATED_EYE, EYE_HEIGHT + 0.4);
 /** How far outside the walkable ground a fence's inner face stands. */
 export const FENCE_CLEAR = 0.01;
 /**
@@ -309,6 +311,8 @@ export class Pack3D extends StylePack {
   private readonly planted = new Map<string, Object3D>();
   /** Where the planting's shadows were last fitted (the eye over the ground, metres). */
   private plantShadowAt = new Vec2(Infinity, Infinity);
+  /** Where the first-person eye was when the open buildings' walls were last fitted to it. */
+  private eyeAtRefresh = new Vec2(Infinity, Infinity);
   /**
    * Placement ID -> {anchor index -> the seat drawn at that sit anchor}, for
    * every perch: where its sitters are drawn (perched).
@@ -452,6 +456,7 @@ export class Pack3D extends StylePack {
       shell.alphaTo = 1;
       world.add(shell.root);
       this.shells.set(b.id, shell);
+      this.shellWalls(b, shell);
     }
     this.placements(manifest);
     this.makeCamera(bounds, extent);
@@ -770,6 +775,9 @@ export class Pack3D extends StylePack {
    * above).
    */
   override swayCentre(): Vec2 | null {
+    if (this.fpv !== null) {
+      return new Vec2(this.fpv.position.x, this.fpv.position.z);
+    }
     return this.rig !== null ? new Vec2(this.rig.position.x, this.rig.position.z) : null;
   }
 
@@ -954,6 +962,8 @@ export class Pack3D extends StylePack {
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.04;
     sun.shadow.radius = 1.4;
+    // A body hidden in first person still casts its shadow (StylePack.fpvBody).
+    sun.shadow.camera.layers.enable(SHADOW_ONLY_LAYER);
     unbatched(sun);
     world.add(sun);
     world.add(sun.target);
@@ -1418,6 +1428,58 @@ export class Pack3D extends StylePack {
     }
   }
 
+  /**
+   * The walls of building `b` the first-person eye keeps clear of: each
+   * side's solid runs between its doors, as deep as its pieces reach across
+   * the side's line at the eye's height (outside the rooms, in the shell's
+   * ring, where a town fits them there); door pieces, with their frames and
+   * leaves, are left to the door's opening.
+   */
+  private shellWalls(b: CityGeometry.Building, shell: Shell): void {
+    for (const s of b.sides) {
+      const a = s.a;
+      const run = a.distanceTo(s.b);
+      const along = s.b.sub(a).div(run);
+      const normal = s.normal;
+      let lo = Infinity;
+      let hi = -Infinity;
+      const full = shell.sides[s.side]?.full;
+      if (full !== undefined) {
+        for (const mi of meshNodes(full)) {
+          const piece = nameOf(mi.parent ?? mi);
+          if (piece.includes("door") || piece.includes("entrance")) {
+            continue;
+          }
+          const xf = toWorld(mi);
+          for (const surface of surfacesOf(mi)) {
+            for (const p of KitTown.bandPoints(KitTown.surfaceTriangles(surface, xf), EYE_BAND)) {
+              const out = p.sub(a).dot(normal);
+              lo = Math.min(lo, out);
+              hi = Math.max(hi, out);
+            }
+          }
+        }
+      }
+      if (lo > hi) {
+        lo = -0.3;
+        hi = 0.3;
+      }
+      const line = a.add(normal.mul((lo + hi) / 2.0));
+      let start = 0.0;
+      const cuts: [number, number][] = [];
+      for (let k = 0; k < s.openings.length; k++) {
+        cuts.push([s.openings[k] - s.widths[k] / 2.0, s.openings[k] + s.widths[k] / 2.0]);
+      }
+      cuts.push([run, run]);
+      for (const c of cuts) {
+        if (c[0] - start > 0.05) {
+          this.walls.push({ a: line.add(along.mul(start)), b: line.add(along.mul(c[0])), half: (hi - lo) / 2.0 });
+        }
+        start = c[1];
+      }
+    }
+  }
+
   // ---- Camera ----
 
   private makeCamera(bounds: Rect2, whole: Rect2): void {
@@ -1445,11 +1507,14 @@ export class Pack3D extends StylePack {
   }
 
   override activeCamera(): Camera | null {
-    return this.camera;
+    return this.fpv ?? this.camera;
   }
 
-  /** The viewer's position over the ground, in centimetres: the orbit camera's. */
+  /** The viewer's position over the ground, in centimetres: the eye in first person, else the orbit camera. */
   override cameraGroundPos(): Vec2 | null {
+    if (this.fpv !== null) {
+      return new Vec2(this.fpv.position.x, this.fpv.position.z).mul(100.0);
+    }
     return this.rig !== null ? this.rig.groundPos() : null;
   }
 
@@ -1461,6 +1526,7 @@ export class Pack3D extends StylePack {
 
   /** Hands the look settings to the orbit rig (see StylePack.applyLook). */
   override applyLook(): void {
+    super.applyLook();
     if (this.rig !== null) {
       this.rig.lookScale = this.lookScale;
       this.rig.invertY = this.invertY;
@@ -1472,7 +1538,8 @@ export class Pack3D extends StylePack {
    * sensitivity, where a drag of the mouse goes at the mouse's.
    */
   override orbit(v: Vec2, delta: number): void {
-    if (this.rig === null || v.isZero()) {
+    if (this.fpv !== null || this.rig === null || v.isZero()) {
+      super.orbit(v, delta);
       return;
     }
     this.rig.turn(v.mul(STICK_DRAG_PX_PER_S * delta * this.stickScale));
@@ -1546,7 +1613,7 @@ export class Pack3D extends StylePack {
    * three minutes, at the diagonal preset's pitch and distance.
    */
   override titleDrift(on: boolean): void {
-    if (this.rig === null) {
+    if (this.rig === null || this.fpv !== null) {
       return;
     }
     if (on) {
@@ -1864,9 +1931,18 @@ export class Pack3D extends StylePack {
       rig.advance(delta);
       this.refreshOpen();
     }
+    // In first person the walls that drop follow the eye as it moves.
+    if (this.fpv !== null && this.openIds.size > 0) {
+      const eye = new Vec2(this.fpv.position.x, this.fpv.position.z);
+      if (eye.distanceTo(this.eyeAtRefresh) > 0.5) {
+        this.eyeAtRefresh = eye;
+        this.refreshOpen();
+      }
+    }
     // Haze starts beyond what the camera frames, so only the far city fades.
     if (rig !== null) {
-      haze.cityFogRange.value.set(rig.distance + 40.0, rig.distance + 280.0, 0.35);
+      const reach = this.fpv === null ? rig.distance : 0.0;
+      haze.cityFogRange.value.set(reach + 40.0, reach + 280.0, 0.35);
       // Godot keeps its depth to a precision WebGL's 24 bits do not have:
       // from above, a street and the lawn 2 cm under it would flicker
       // through each other. The near plane stands off with the view (still
@@ -1882,7 +1958,7 @@ export class Pack3D extends StylePack {
     // Planting casts shadows only near the eye (a style's "plant_shadow_m"):
     // fitted again once the camera has moved four metres.
     if (rig !== null && this.planting.length > 0) {
-      const eye = rig.cameraPosition();
+      const eye = this.fpv !== null ? this.fpv.position.clone() : rig.cameraPosition();
       if (Math.hypot(eye.x - this.plantShadowAt.x, eye.z - this.plantShadowAt.y) > 4.0) {
         this.plantShadowAt = new Vec2(eye.x, eye.z);
         this.updatePlantShadows(new Vector3(eye.x, 0, eye.z));
@@ -1901,7 +1977,7 @@ export class Pack3D extends StylePack {
     if (this.rig === null || this.softChunks.length === 0) {
       return;
     }
-    const eye = this.rig.cameraPosition();
+    const eye = this.fpv !== null ? this.fpv.position.clone() : this.rig.cameraPosition();
     for (const c of this.softChunks) {
       const centre = c.multimesh.userData.centre as Vector3;
       c.multimesh.visible = centre.distanceTo(eye) <= Number(c.multimesh.userData.rangeEnd ?? Infinity);
@@ -2024,14 +2100,15 @@ export class Pack3D extends StylePack {
       sun.shadow.map?.dispose();
       sun.shadow.map = null;
     }
-    const reach = clampf(rig.distance * 1.25, 60.0, 190.0);
+    // In first person the map stands round the eye, at its nearest reach.
+    const reach = this.fpv !== null ? 60.0 : clampf(rig.distance * 1.25, 60.0, 190.0);
     const dir = this.sunDirection();
     // Stepped a texel at a time across the light's own frame, so the map's
     // edges do not crawl as the view slides.
     const right = new Vector3().crossVectors(dir, new Vector3(0, 1, 0)).normalize();
     const up = new Vector3().crossVectors(right, dir).normalize();
     const texel = (reach * 2) / size;
-    const focus = new Vector3(rig.position.x, 0, rig.position.z);
+    const focus = this.fpv !== null ? new Vector3(this.fpv.position.x, 0, this.fpv.position.z) : new Vector3(rig.position.x, 0, rig.position.z);
     const fx = Math.round(focus.dot(right) / texel) * texel;
     const fy = Math.round(focus.dot(up) / texel) * texel;
     const fz = focus.dot(dir);
@@ -2062,7 +2139,7 @@ export class Pack3D extends StylePack {
    */
   private advancePeople(delta: number): void {
     this.animFrame += 1;
-    const cam = this.camera;
+    const cam = this.fpv ?? this.camera;
     if (cam === null) {
       return;
     }
@@ -2724,7 +2801,9 @@ export class Pack3D extends StylePack {
 
   override animateVehicles(delta: number): void {
     const rig = this.rig;
-    const cam = rig !== null ? rig.cameraPosition() : null;
+    const cam = rig !== null && this.fpv === null ? rig.cameraPosition() : null;
+    // Where the picture is seen from, for hiding riders nobody could see.
+    const eye = this.fpv !== null ? this.fpv.position.clone() : cam;
     for (const [id, t] of this.trams) {
       if (t.door >= 0.0 && t.door !== t.doorTo) {
         t.door = moveToward(t.door, t.doorTo, delta > 0.0 ? delta / DOOR_S : 0.0);
@@ -2733,11 +2812,11 @@ export class Pack3D extends StylePack {
       let inside = false;
       const node = this.vehicleNodes.get(id);
       let local: Vector3 | null = null;
-      if (cam !== null && node !== undefined) {
-        local = cam.clone().applyMatrix4(localMatrix(node).clone().invert());
-        inside = t.inside.clone().expandByScalar(0.1).containsPoint(local);
+      if (eye !== null && node !== undefined) {
+        local = eye.clone().applyMatrix4(localMatrix(node).clone().invert());
+        inside = cam !== null && t.inside.clone().expandByScalar(0.1).containsPoint(local);
       }
-      const cut = rig !== null && Pack3D.roofCut(rig.pitch, rig.distance, inside, this.keepRoofs);
+      const cut = rig !== null && Pack3D.roofCut(rig.pitch, rig.distance, inside, this.keepRoofs || this.fpv !== null);
       const want = cut ? 0.0 : 1.0;
       if (t.roofShown !== want) {
         t.roofShown = moveToward(t.roofShown, want, delta > 0.0 ? delta / ROOF_FADE_S : 0.0);

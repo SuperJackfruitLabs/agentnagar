@@ -27,7 +27,9 @@
 //     --steps=FILE        then drive the page by the steps in FILE (JSON):
 //                         keys, synthetic controller buttons and sticks,
 //                         taps, clicks, waits and screenshots, each logged
-//                         with the interface's state after it (`steps`)
+//                         with the interface's state after it (`steps`);
+//                         a key held (`down`, then `up`) and the mouse
+//                         moved (`move`: [x, y], over `by` steps)
 //     --pad               give the page a synthetic standard controller
 //                         (navigator.getGamepads), which --steps presses
 //     --touch             emulate a touch screen (and a phone's metrics
@@ -224,6 +226,8 @@ const press = async (x, y, touch) => {
   }
 };
 let steps;
+// Where the last `move` step left the mouse.
+let mouseAt = [0, 0];
 const stepsFile = opt("steps", "");
 if (stepsFile !== "") {
   steps = [];
@@ -255,6 +259,22 @@ if (stepsFile !== "") {
       await press(at[0], at[1], Boolean(step.tapOn));
     } else if (step.eval) {
       step.value = await evaluate(step.eval);
+    } else if (step.down || step.up) {
+      // A key held down (`down`) until a later step lets it go (`up`).
+      const held = keyOf(step.down ?? step.up);
+      const text = step.down && held.key.length === 1 ? held.key : undefined;
+      await send("Input.dispatchKeyEvent", { type: step.up ? "keyUp" : text ? "keyDown" : "rawKeyDown", key: held.key, code: held.code, windowsVirtualKeyCode: held.vk, nativeVirtualKeyCode: held.vk, text });
+    } else if (step.move) {
+      // The mouse moved to [x, y] in `by` even steps (default 1), from where
+      // the last move left it: the page hears each as a mouse motion.
+      const [x, y] = step.move;
+      const by = Math.max(1, Number(step.by ?? 1));
+      const from = mouseAt;
+      for (let n = 1; n <= by; n++) {
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from[0] + ((x - from[0]) * n) / by, y: from[1] + ((y - from[1]) * n) / by });
+        await sleep(Number(step.every ?? 16));
+      }
+      mouseAt = [x, y];
     }
     await sleep(step.wait ?? 250);
     if (step.shot) {

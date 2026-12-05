@@ -6,14 +6,13 @@
 // what it is given: the client passes it the viewer's projection, never the
 // world.
 //
-// Not carried over yet, each with the phase that brings it: the soft
-// reticle, the player's marker and first person (W3: the player); the
-// station computer's live feed on a screen (W6); the displays' surfaces and
-// the map's base picture (W5). Their hooks are left out rather than stubbed,
+// Not carried over yet, each with the phase that brings it: the station
+// computer's live feed on a screen (W6); the displays' surfaces and the
+// map's base picture (W5). Their hooks are left out rather than stubbed,
 // so nothing here pretends to do them.
 
 import { Group, Vector3 } from "three";
-import type { Camera, Object3D } from "three";
+import type { Camera, Mesh, Object3D, Sprite } from "three";
 import type { Assets } from "../core/assets";
 import { kinds as catalogueKinds } from "../core/catalogue";
 import * as CityGeometry from "../core/city_geometry";
@@ -22,7 +21,9 @@ import type { Dict } from "../core/gd";
 import { Rect2, Vec2, clampf, degToRad } from "../core/gd";
 import { point } from "../core/motion";
 import { NavQuery } from "../core/nav_query";
+import { FpvCamera } from "../core/fpv_camera";
 import { free } from "../core/nodes";
+import * as PlayerMarker from "../core/player_marker";
 import type { TextSprite } from "../core/text_sprite";
 
 /**
@@ -45,6 +46,15 @@ export const REQUIRED: Readonly<Record<string, readonly string[]>> = {
 
 /** How far a right stick held over drags the view, in pixels a second. */
 export const STICK_DRAG_PX_PER_S = 400;
+/** The name of the local player's marker under its occupant's node. */
+export const PLAYER_MARKER = "YouMarker";
+/** How fast a right stick held over turns the first-person view, in degrees a second. */
+export const FPV_TURN_DEG_PER_S = 140.0;
+/**
+ * The layer a body hidden in first person is drawn on: the sun's shadow
+ * camera sees it, the view does not, so it keeps only its shadow.
+ */
+export const SHADOW_ONLY_LAYER = 5;
 /** What someone using a thing is doing, on their name tag, by capability. */
 export const USING_WORDS: Readonly<Record<string, string>> = { sit: "sitting", read: "reading", use: "at a workstation" };
 /**
@@ -500,9 +510,17 @@ export class StylePack extends Group {
   /**
    * Orbits a 3D view or pans a 2D one by the right stick's `v` over `delta`
    * seconds, as a right-drag of the mouse does: the stick pushed right turns
-   * or pans the view to the right.
+   * or pans the view to the right. In first person it turns the eye.
    */
-  orbit(_v: Vec2, _delta: number): void {}
+  orbit(v: Vec2, delta: number): void {
+    if (v.isZero()) {
+      return;
+    }
+    if (this.fpv !== null) {
+      const turn = v.mul(FPV_TURN_DEG_PER_S * delta * this.stickScale);
+      this.fpv.look(-turn.x, this.invertY ? turn.y : -turn.y);
+    }
+  }
 
   /** The camera the pack is seen through now, or null (2D packs). */
   activeCamera(): Camera | null {
@@ -515,6 +533,9 @@ export class StylePack extends Group {
    * the view only as far as brings the avatar back to that middle's edge.
    */
   keepInView(posCm: Vec2, delta: number): void {
+    if (this.fpv !== null) {
+      return;
+    }
     const s = this.screenAt(posCm);
     if (s === null) {
       return;
@@ -558,6 +579,30 @@ export class StylePack extends Group {
    * default.
    */
   flyTo(_groundCm: Vec2, _seconds: number, _keepView = false): void {}
+
+  /**
+   * Settles the view behind a chair at `chairCm`, whose sitter faces
+   * `facing` degrees clockwise from north: the backdrop of the station
+   * computer. Returns what `restoreView` needs to put the view back. In
+   * first person the eye turns to face the desk; a pack with no camera to
+   * move (the 2D styles) keeps its view and returns null.
+   */
+  settleView(_chairCm: Vec2, facing: number): Dict | null {
+    if (this.fpv === null) {
+      return null;
+    }
+    const saved = { fpv: [this.fpv.yaw, this.fpv.pitch] };
+    const ahead = new Vec2(Math.sin(degToRad(facing)), -Math.cos(degToRad(facing)));
+    this.fpv.look(FpvCamera.yawAlong(ahead) - this.fpv.yaw, -this.fpv.pitch);
+    return saved;
+  }
+
+  /** Puts back the view `settleView` saved. */
+  restoreView(saved: Dict | null): void {
+    if (saved !== null && "fpv" in saved && this.fpv !== null) {
+      this.fpv.look(saved.fpv[0] - this.fpv.yaw, saved.fpv[1] - this.fpv.pitch);
+    }
+  }
 
   /**
    * Lets go of a mouse drag of the view, as if its button had been
@@ -624,7 +669,82 @@ export class StylePack extends Group {
     return screenDir.normalized();
   }
 
+  // ---- The soft reticle: what A would act on (overhead views) ----
+
+  /** The reticle node while one has been shown, and where it stands (cm). */
+  reticle: Object3D | null = null;
+  private reticleAt = new Vec2();
+
+  /** Shows the reticle on ground point `posCm`, or hides it for null. */
+  showReticle(posCm: Vec2 | null): void {
+    if (posCm === null) {
+      if (this.reticle !== null) {
+        this.reticle.visible = false;
+      }
+      return;
+    }
+    if (this.reticle === null || this.reticle.parent === null) {
+      this.reticle = this.makeReticle();
+      this.reticle.name = "Reticle";
+      this.occupantParent().add(this.reticle);
+    }
+    this.reticleAt = posCm;
+    const at = posCm.div(100.0);
+    this.reticle.position.set(at.x, 0.0, at.y);
+    this.reticle.visible = true;
+  }
+
+  reticleGroundPos(): Vec2 {
+    return this.reticleAt;
+  }
+
+  reticleScreenPos(): Vec2 | null {
+    return this.reticle !== null && this.reticle.visible ? this.screenAt(this.reticleAt) : null;
+  }
+
+  /** A soft white ring (3D); a pack may draw its own, and a 2D pack does. */
+  makeReticle(): Object3D {
+    return PlayerMarker.ring({ r: 1, g: 1, b: 1 }, 0.35, 0.75);
+  }
+
   // ---- The local player ----
+
+  /**
+   * Makes the local player's "you" marker, a child of its occupant's node
+   * so it goes where the avatar goes: a ring in 3D, an arrow in 2D (see
+   * PlayerMarker). Null for none.
+   */
+  makePlayerMarker(): Object3D | null {
+    return null;
+  }
+
+  /** Marks `id` as the local player's occupant, moving the marker to it; "" marks nobody. */
+  setPlayer(id: string): void {
+    const marker = this.playerMarker();
+    if (marker !== null) {
+      free(marker);
+    }
+    this.playerId = id;
+    this.markPlayer();
+  }
+
+  /** The marker on the local player's occupant, or null. */
+  playerMarker(): Object3D | null {
+    const node = this.nodes.get(this.playerId);
+    return node !== undefined ? (node.children.find((c) => c.name === PLAYER_MARKER) ?? null) : null;
+  }
+
+  protected markPlayer(): void {
+    const node = this.nodes.get(this.playerId);
+    if (node === undefined || this.playerMarker() !== null) {
+      return;
+    }
+    const marker = this.makePlayerMarker();
+    if (marker !== null) {
+      marker.name = PLAYER_MARKER;
+      node.add(marker);
+    }
+  }
 
   /**
    * The world records a look's outfit as `outfit`; packs choose clothes by
@@ -637,6 +757,116 @@ export class StylePack extends Group {
       return view;
     }
     return { ...view, appearance: { ...looks, palette: looks.outfit } };
+  }
+
+  // ---- First-person view (3D packs) ----
+
+  /** The first-person camera while the view is on, else null. */
+  fpv: FpvCamera | null = null;
+  private fpvHidden: Object3D | null = null;
+
+  supportsFpv(): boolean {
+    return this.style.dimension === "3d";
+  }
+
+  /** Turns the first-person view on (facing `yawDeg`) or off; true while on. */
+  setFpv(on: boolean, yawDeg = 0.0): boolean {
+    if (on === (this.fpv !== null)) {
+      return on;
+    }
+    if (on) {
+      if (!this.supportsFpv()) {
+        return false;
+      }
+      const fpv = new FpvCamera();
+      fpv.aspect = this.viewSize.x / Math.max(this.viewSize.y, 1);
+      fpv.updateProjectionMatrix();
+      this.fpv = fpv;
+      this.add(fpv);
+      this.applyLook();
+      fpv.look(yawDeg, -8.0);
+      return true;
+    }
+    this.fpvBody(true);
+    this.remove(this.fpv as FpvCamera);
+    this.fpv = null;
+    return false;
+  }
+
+  /** How far the eye keeps from a wall's surface: past the near plane's reach, so it never looks through one. */
+  static readonly EYE_CLEAR = 0.12;
+
+  /** Stands the eye over the avatar at `posCm`, its body hidden but for its shadow. */
+  fpvFollow(posCm: Vec2): void {
+    if (this.fpv === null) {
+      return;
+    }
+    this.fpv.follow(CityGeometry.clearOfWalls(posCm.div(100.0), this.walls, StylePack.EYE_CLEAR));
+    this.fpv.position.y += this.deckAt(posCm.div(100.0));
+    this.fpvBody(false);
+  }
+
+  /**
+   * Aboard a tram, sits the first-person eye at `eyeM` (metres, at eye
+   * height over the rider's seat) in a vehicle heading `headingDeg`, the
+   * avatar's body hidden but for its shadow (see FpvCamera.sit).
+   */
+  fpvSeat(eyeM: Vector3, headingDeg: number): void {
+    if (this.fpv === null) {
+      return;
+    }
+    this.fpv.sit(eyeM, headingDeg);
+    this.fpvBody(false);
+  }
+
+  /**
+   * Shows the avatar's body, or keeps only its shadow (and hides its marker
+   * and name tag), so the eye does not look out through its own head. The
+   * body's meshes go to SHADOW_ONLY_LAYER, which the sun's shadow camera
+   * sees and the view does not.
+   */
+  protected fpvBody(show: boolean): void {
+    const node = this.nodes.get(this.playerId) ?? null;
+    if (!show && (node === null || node === this.fpvHidden)) {
+      return;
+    }
+    const target = !show ? node : this.fpvHidden;
+    if (target === null || (show && target.parent === null)) {
+      this.fpvHidden = null;
+      return;
+    }
+    if (!show && this.fpvHidden !== null && this.fpvHidden !== target) {
+      this.fpvBody(true);
+    }
+    target.traverse((g) => {
+      if (g.name === PLAYER_MARKER || (g.parent !== null && g.parent.name === PLAYER_MARKER)) {
+        return;
+      }
+      if ((g as Mesh).isMesh === true) {
+        if (show) {
+          g.layers.set(0);
+        } else {
+          g.layers.set(SHADOW_ONLY_LAYER);
+        }
+      } else if (!show && (g as Sprite).isSprite === true) {
+        g.visible = false;
+      }
+    });
+    const marker = target.children.find((c) => c.name === PLAYER_MARKER) ?? null;
+    if (marker !== null) {
+      marker.visible = show;
+    }
+    this.fpvHidden = show ? null : target;
+    if (show) {
+      // The tag and presence icon follow their own rules again.
+      this.refreshLabel(this.playerId);
+      this.setPresence(this.playerId, this.headlines.get(this.playerId) ?? "Unknown");
+    }
+  }
+
+  /** Whether the avatar's body is hidden but for its shadow now. */
+  bodyHidden(): boolean {
+    return this.fpvHidden !== null;
   }
 
   // ---- What each pack implements ----
@@ -814,13 +1044,22 @@ export class StylePack extends Group {
     this.setPose(id, pose);
     this.setPresence(id, String(view.presence?.headline ?? "Unknown"));
     this.refreshLabel(id);
+    if (id === this.playerId) {
+      this.markPlayer();
+    }
   }
 
   /**
    * Hands `lookScale` and `invertY` to the cameras that turn with the
-   * mouse. The stick's own sensitivity is applied in `orbit`.
+   * mouse: the first-person eye here, and a 3D pack's orbit rig. The
+   * stick's own sensitivity is applied in `orbit`.
    */
-  applyLook(): void {}
+  applyLook(): void {
+    if (this.fpv !== null) {
+      this.fpv.lookScale = this.lookScale;
+      this.fpv.invertY = this.invertY;
+    }
+  }
 
   /**
    * Called once the pack is the one shown: after the pack before it has
