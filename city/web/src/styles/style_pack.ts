@@ -54,7 +54,7 @@ export const FPV_TURN_DEG_PER_S = 140.0;
  * The layer a body hidden in first person is drawn on: the sun's shadow
  * camera sees it, the view does not, so it keeps only its shadow.
  */
-export const SHADOW_ONLY_LAYER = 5;
+export const SHADOW_ONLY_LAYER = 6;
 /** What someone using a thing is doing, on their name tag, by capability. */
 export const USING_WORDS: Readonly<Record<string, string>> = { sit: "sitting", read: "reading", use: "at a workstation" };
 /**
@@ -839,9 +839,6 @@ export class StylePack extends Group {
       this.fpvBody(true);
     }
     target.traverse((g) => {
-      if (g.name === PLAYER_MARKER || (g.parent !== null && g.parent.name === PLAYER_MARKER)) {
-        return;
-      }
       if ((g as Mesh).isMesh === true) {
         if (show) {
           g.layers.set(0);
