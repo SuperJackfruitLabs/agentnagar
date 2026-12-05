@@ -71,6 +71,21 @@ export function licencePaths(staged: string): string[] {
   return [`${CityPaths.base()}licenses/${staged}`];
 }
 
+/**
+ * A plain text file's text, or "" when it is not there: a server that
+ * answers every address with its page (a development server does) has no
+ * such file.
+ */
+async function readText(url: string): Promise<string> {
+  try {
+    const r = await fetch(url);
+    const type = r.headers.get("content-type") ?? "";
+    return r.ok && type.startsWith("text/plain") ? await r.text() : "";
+  } catch {
+    return "";
+  }
+}
+
 export class AboutScreen extends Screen {
   panel!: HTMLElement;
   title!: HTMLElement;
@@ -93,8 +108,8 @@ export class AboutScreen extends Screen {
 
   /** Where each view's text is read from, in order; tests point them at files of their own. */
   viewPaths: string[][] = [licencePaths(VIEW_FILES[0]), licencePaths(VIEW_FILES[1])];
-  /** Reads a file's text, or "" (CityPaths.read); tests give their own. */
-  reader: (url: string) => Promise<string> = CityPaths.read;
+  /** Reads a file's text, or "" when there is none; tests give their own. */
+  reader: (url: string) => Promise<string> = readText;
   /** Opens a URL; tests record it instead. */
   opener: (url: string) => void = (url) => {
     window.open(url, "_blank", "noopener");

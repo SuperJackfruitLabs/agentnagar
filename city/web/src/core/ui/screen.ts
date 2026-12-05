@@ -123,6 +123,23 @@ export function focusable(el: Element): el is HTMLElement {
   return h.matches?.(FOCUSABLE) === true && h.tabIndex >= 0 && !(h as HTMLButtonElement).disabled;
 }
 
+/** The control the focus ring is drawn on (`data-focused`), as Godot draws it whether or not the page has the system's focus. */
+let marked: HTMLElement | null = null;
+
+/** Marks `el` as the one with the focus, for the ring (ui.css). */
+export function markFocus(el: HTMLElement | null): void {
+  if (marked === el) {
+    return;
+  }
+  if (marked !== null) {
+    delete marked.dataset.focused;
+  }
+  marked = el;
+  if (el !== null) {
+    el.dataset.focused = "true";
+  }
+}
+
 /** Moves the focus to `el`, showing its ring as a key or the d-pad would. */
 export function grabFocus(el: HTMLElement | null | undefined): void {
   if (el === null || el === undefined) {
@@ -133,6 +150,7 @@ export function grabFocus(el: HTMLElement | null | undefined): void {
   } catch {
     el.focus();
   }
+  markFocus(el);
 }
 
 export class Screen {

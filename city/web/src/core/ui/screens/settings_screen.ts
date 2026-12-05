@@ -505,6 +505,7 @@ export class SettingsScreen extends Screen {
         break;
       case "slider":
         (control as HTMLInputElement).value = String(value);
+        control.style.setProperty("--fill", `${((Number(value) - SENSITIVITY_MIN) / (SENSITIVITY_MAX - SENSITIVITY_MIN)) * 100}%`);
         (this.amounts.get(key) as HTMLElement).textContent = SettingsScreen.amountText(Number(value));
         control.setAttribute("aria-valuetext", SettingsScreen.amountText(Number(value)));
         break;

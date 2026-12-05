@@ -105,6 +105,11 @@ export class PlayHud extends Screen {
 
   override process(delta: number): void {
     this.tick(delta);
+    // The fixture notice's height follows its text and the window: the
+    // hints stay clear of it in the narrow layout.
+    if (this.narrow) {
+      this.placeHints();
+    }
   }
 
   /** Advances every notice's fade timer and the hints' idle timer. */

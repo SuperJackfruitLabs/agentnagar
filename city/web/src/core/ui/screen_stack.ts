@@ -19,7 +19,7 @@ import type { InputEvent } from "../input_router";
 import type { InputRouter } from "../input_router";
 import { isActionPressed } from "../input_router";
 import type { Links } from "./screen";
-import { Screen, Signal, focusable, grabFocus, shown } from "./screen";
+import { Screen, Signal, focusable, grabFocus, markFocus, shown } from "./screen";
 import type { UiTheme } from "./ui_theme";
 
 /** Above the game world and the HUD: a screen is always the topmost thing on screen. */
@@ -60,6 +60,11 @@ export class ScreenStack {
     // A dialog holds the focus: a click or Tab that would take it out of
     // the top screen brings it back.
     doc.addEventListener("focusin", (e) => this.onFocusIn(e));
+    doc.addEventListener("focusout", (e) => {
+      if (e.relatedTarget === null) {
+        markFocus(null);
+      }
+    });
     // A click or a tap hides the focus ring until a key or the d-pad is
     // used again (see `guiInput`).
     doc.addEventListener("pointerdown", () => {
@@ -70,6 +75,7 @@ export class ScreenStack {
   private onFocusIn(e: FocusEvent): void {
     const t = this.top();
     const target = e.target instanceof HTMLElement ? e.target : null;
+    markFocus(target);
     for (const s of this.screens) {
       s.onFocusChanged(target);
     }
@@ -139,14 +145,18 @@ export class ScreenStack {
     s.stack = null;
   }
 
+  /**
+   * The new top takes the focus once it has been told it is on top again:
+   * a screen whose panel stepped aside for the one above shows it first.
+   */
   private uncover(): void {
     const t = this.top();
     this.markInert();
+    this.updateGate();
+    this.changed.emit(t);
     if (t !== null) {
       t.focusFirst();
     }
-    this.updateGate();
-    this.changed.emit(t);
   }
 
   /** Every screen but the top is out of reach (inert), unless the top keeps the world live. */

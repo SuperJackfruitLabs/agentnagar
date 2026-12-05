@@ -24,9 +24,22 @@
 //                         this client: wait for its engine to start instead
 //     --port=N            Chrome's debugging port (default 9333)
 //     --cold              clear the cache first, so every file is fetched
+//     --steps=FILE        then drive the page by the steps in FILE (JSON):
+//                         keys, synthetic controller buttons and sticks,
+//                         taps, clicks, waits and screenshots, each logged
+//                         with the interface's state after it (`steps`)
+//     --pad               give the page a synthetic standard controller
+//                         (navigator.getGamepads), which --steps presses
+//     --touch             emulate a touch screen (and a phone's metrics
+//                         with --size): taps are touches
+//     --skin=DIR          once settled, skin the interface with the `ui`
+//                         block of city/godot/styles/DIR/style.json, for a
+//                         style whose pack this build does not draw
 //
 // Prints one line of JSON.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const url = args.find((a) => !a.startsWith("--"));
@@ -81,6 +94,30 @@ if (size !== "") {
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: Number(opt("dpr", "1")), mobile: false });
 }
 
+if (opt("touch", false)) {
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  if (size !== "") {
+    const [width, height] = size.split("x").map(Number);
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: Number(opt("dpr", "2")), mobile: true });
+  }
+}
+if (opt("pad", false)) {
+  // One standard-mapped controller, whose state the steps set; the page
+  // reads it by polling, as it reads a real one.
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const buttons = Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 }));
+      const pad = { id: "Synthetic standard controller", index: 0, connected: true, mapping: "standard", timestamp: 0, buttons, axes: [0, 0, 0, 0], vibrationActuator: null };
+      window.__pad = pad;
+      navigator.getGamepads = () => [pad, null, null, null];
+      addEventListener("load", () => {
+        const e = new Event("gamepadconnected");
+        Object.defineProperty(e, "gamepad", { value: pad });
+        dispatchEvent(e);
+      });
+    })();`,
+  });
+}
 await send("Page.navigate", { url });
 // The page says when it has drawn the district: window.city.firstFrameMs.
 const deadline = Date.now() + 90000;
@@ -154,6 +191,80 @@ if (js !== "") {
   await sleep(300);
 }
 
+const skin = opt("skin", "");
+if (skin !== "") {
+  const style = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "godot", "styles", String(skin), "style.json"), "utf8");
+  await evaluate(`window.city.previewSkin(${style})`);
+  await sleep(600);
+}
+const KEYS = {
+  Escape: [27, "Escape"], Enter: [13, "Enter"], Space: [32, " "], Tab: [9, "Tab"], Backspace: [8, "Backspace"],
+  ArrowUp: [38, "ArrowUp"], ArrowDown: [40, "ArrowDown"], ArrowLeft: [37, "ArrowLeft"], ArrowRight: [39, "ArrowRight"],
+  PageUp: [33, "PageUp"], PageDown: [34, "PageDown"], F3: [114, "F3"], Period: [190, "."], Equal: [187, "="], Minus: [189, "-"],
+};
+/** A key named in a step ("KeyQ", "ArrowDown", "F3") as the page's code, key and virtual key code. */
+const keyOf = (code) => {
+  if (KEYS[code]) return { code, vk: KEYS[code][0], key: KEYS[code][1] };
+  if (/^Key[A-Z]$/.test(code)) return { code, vk: code.charCodeAt(3), key: code[3].toLowerCase() };
+  if (/^Digit\d$/.test(code)) return { code, vk: code.charCodeAt(5), key: code[5] };
+  throw new Error("no such key: " + code);
+};
+const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, Back: 8, Start: 9, LS: 10, RS: 11, Up: 12, Down: 13, Left: 14, Right: 15 };
+const uiState = () =>
+  evaluate(`(() => { const s = window.city && window.city.stats ? window.city.stats().ui : null; const a = document.activeElement; return JSON.stringify({ ui: s, active: a ? (a.getAttribute("aria-label") || a.textContent || a.tagName).trim().slice(0, 50) : "", value: a && a.matches("input, select") ? (a.type === "checkbox" ? (a.checked ? "on" : "off") : a.tagName === "SELECT" ? a.options[a.selectedIndex]?.textContent : a.value) : undefined }); })()`);
+const press = async (x, y, touch) => {
+  if (touch) {
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await sleep(60);
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } else {
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    }
+  }
+};
+let steps;
+const stepsFile = opt("steps", "");
+if (stepsFile !== "") {
+  steps = [];
+  for (const step of JSON.parse(readFileSync(String(stepsFile), "utf8"))) {
+    const pressKey = step["key"];
+    if (pressKey) {
+      const k = keyOf(pressKey);
+      const modifiers = step.shift ? 8 : 0;
+      const text = k.key.length === 1 ? k.key : undefined;
+      await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk, modifiers, text });
+      await sleep(40);
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk, modifiers });
+    } else if (step.pad) {
+      const i = PAD[step.pad];
+      await evaluate(`(() => { const b = window.__pad.buttons[${i}]; b.pressed = true; b.value = 1; window.__pad.timestamp = performance.now(); })()`);
+      await sleep(120);
+      await evaluate(`(() => { const b = window.__pad.buttons[${i}]; b.pressed = false; b.value = 0; window.__pad.timestamp = performance.now(); })()`);
+    } else if (step.axis) {
+      await evaluate(`(() => { window.__pad.axes[${step.axis[0]}] = ${step.axis[1]}; window.__pad.timestamp = performance.now(); })()`);
+    } else if (step.tap || step.click) {
+      const [x, y] = step.tap ?? step.click;
+      await press(x, y, Boolean(step.tap));
+    } else if (step.tapOn || step.clickOn) {
+      const at = JSON.parse(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(step.tapOn || step.clickOn)}); if (!e) return "null"; e.scrollIntoView({ block: "center", inline: "center" }); const r = e.getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()`));
+      if (at === null) {
+        steps.push({ ...step, missing: true });
+        continue;
+      }
+      await press(at[0], at[1], Boolean(step.tapOn));
+    } else if (step.eval) {
+      step.value = await evaluate(step.eval);
+    }
+    await sleep(step.wait ?? 250);
+    if (step.shot) {
+      const s = await send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(String(step.shot), Buffer.from(s.result.data, "base64"));
+    }
+    steps.push({ ...step, after: JSON.parse((await uiState()) ?? "null") });
+  }
+}
+
 let frames = null;
 const measure = Number(opt("measure", "0"));
 if (measure > 0) {
@@ -218,7 +329,7 @@ const problems = events
   .filter((e) => e.method === "Runtime.exceptionThrown" || (e.method === "Log.entryAdded" && e.params.entry.level === "error") || (e.method === "Runtime.consoleAPICalled" && (e.params.type === "error" || e.params.type === "warning")))
   .map((e) => (e.method === "Runtime.exceptionThrown" ? (e.params.exceptionDetails.exception?.description ?? e.params.exceptionDetails.text) : e.method === "Log.entryAdded" ? e.params.entry.text : e.params.args.map((a) => a.value ?? a.description).join(" ")))
   .slice(0, 12);
-console.log(JSON.stringify({ url, firstFrameMs: first > 0 ? Math.round(first) : null, godotStartedMs, requests: fetched.length, transferred: fetched.reduce((a, f) => a + f.transferred, 0), byKind, frames, ...page, evaluated, problems, files: opt("files", false) ? fetched : undefined }));
+console.log(JSON.stringify({ url, steps, firstFrameMs: first > 0 ? Math.round(first) : null, godotStartedMs, requests: fetched.length, transferred: fetched.reduce((a, f) => a + f.transferred, 0), byKind, frames, ...page, evaluated, problems, files: opt("files", false) ? fetched : undefined }));
 await fetch(`${base}/json/close/${target.id}`);
 ws.close();
 process.exit(0);

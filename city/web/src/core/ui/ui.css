@@ -154,11 +154,11 @@
 .ui :focus {
   outline: none;
 }
-.ui:not([data-pointer="true"]) :focus {
+.ui:not([data-pointer="true"]) [data-focused] {
   outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
-.ui[data-focus="underline"]:not([data-pointer="true"]) :focus {
+.ui[data-focus="underline"]:not([data-pointer="true"]) [data-focused] {
   outline: none;
   box-shadow: 0 5px 0 -2px var(--ui-focus);
 }
@@ -179,6 +179,7 @@
   display: flex;
   align-items: center;
   gap: 16px;
+  min-height: var(--ui-button-height);
 }
 .row-label {
   flex: 1 1 auto;
@@ -220,15 +221,15 @@
   font: inherit;
   color: var(--ui-ink);
   background-color: var(--ui-panel);
-  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-image: linear-gradient(45deg, transparent calc(50% - 1px), var(--ui-ink-muted) calc(50% - 1px), var(--ui-ink-muted) calc(50% + 0.5px), transparent calc(50% + 0.5px)), linear-gradient(135deg, transparent calc(50% - 1px), var(--ui-ink-muted) calc(50% - 1px), var(--ui-ink-muted) calc(50% + 0.5px), transparent calc(50% + 0.5px));
   background-position:
-    calc(100% - 20px) 50%,
-    calc(100% - 14px) 50%;
+    calc(100% - 17px) 55%,
+    calc(100% - 11px) 55%;
   background-size: 6px 6px;
   background-repeat: no-repeat;
   border: var(--ui-button-border) solid var(--ui-panel-edge);
   border-radius: var(--ui-button-radius);
-  padding: 0 36px 0 12px;
+  padding: 0 36px 0 0;
   cursor: pointer;
 }
 .ui select:hover {
@@ -239,36 +240,44 @@
   background: #ffffff;
 }
 
-/* CheckButton: the skin's own switch, the accent track when on. */
+/* CheckButton: the skin's own switch at the right of its row's control,
+   the accent track when on; the whole control takes the focus ring. */
 .ui input[type="checkbox"][role="switch"] {
   appearance: none;
   position: relative;
-  width: 44px !important;
-  min-height: 24px !important;
-  height: 24px;
-  margin: 0 216px 0 0;
-  border-radius: 12px;
-  background: var(--ui-switch-off);
+  margin: 0;
+  background: none;
   cursor: pointer;
 }
 .ui input[type="checkbox"][role="switch"]::before {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
+  right: 0;
+  top: calc(50% - 12px);
+  width: 44px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--ui-switch-off);
+}
+.ui input[type="checkbox"][role="switch"]::after {
+  content: "";
+  position: absolute;
+  right: 23px;
+  top: calc(50% - 9px);
   width: 18px;
   height: 18px;
   border-radius: 50%;
   background: var(--ui-panel);
 }
-.ui input[type="checkbox"][role="switch"]:checked {
+.ui input[type="checkbox"][role="switch"]:checked::before {
   background: var(--ui-accent);
 }
-.ui input[type="checkbox"][role="switch"]:checked::before {
-  left: 23px;
+.ui input[type="checkbox"][role="switch"]:checked::after {
+  right: 3px;
 }
 
-/* HSlider: the panel's edge as the track, the accent up to the grabber. */
+/* HSlider: the panel's edge as the track, the accent up to the grabber
+   (--fill, set by the row). */
 .ui input[type="range"] {
   appearance: none;
   background: transparent;
@@ -277,7 +286,7 @@
 .ui input[type="range"]::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 4px;
-  background: var(--ui-panel-edge);
+  background: linear-gradient(to right, var(--ui-accent) var(--fill, 0%), var(--ui-panel-edge) var(--fill, 0%));
 }
 .ui input[type="range"]::-moz-range-track {
   height: 6px;
@@ -291,12 +300,12 @@
 }
 .ui input[type="range"]::-webkit-slider-thumb {
   appearance: none;
-  width: 18px;
-  height: 18px;
-  margin-top: -6px;
-  border-radius: 50%;
+  width: 8px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 2px;
   background: var(--ui-panel);
-  border: 3px solid var(--ui-accent);
+  border: 1px solid var(--ui-panel-edge);
 }
 
 /* LineEdit: the panel with a hairline edge. */
@@ -306,14 +315,16 @@
   color: var(--ui-ink);
   background: var(--ui-panel);
   border: 1px solid var(--ui-panel-edge);
-  padding: 0 8px;
+  padding: 0 2px;
 }
 
 /* ---- Tabs (TabBar): the selected one underlined in the accent ---- */
 
 .tabs {
+  flex-shrink: 0;
+  min-width: 0;
   display: flex;
-  justify-content: center;
+  justify-content: safe center;
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -404,7 +415,7 @@
   background: var(--ui-panel);
   border: 1px solid var(--ui-panel-edge);
 }
-.ui:not([data-pointer="true"]) .about-text:focus {
+.ui:not([data-pointer="true"]) .about-text[data-focused] {
   outline: none;
   border: 2px solid var(--ui-focus);
   padding: 7px;
@@ -422,7 +433,6 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  align-items: center;
 }
 .join-look {
   display: flex;
@@ -466,6 +476,7 @@
 .rebind-row {
   display: grid;
   grid-template-columns: 240px 200px 200px;
+  column-gap: 4px;
   align-items: center;
 }
 .rebind-heading span {
@@ -515,7 +526,7 @@
   background: var(--ui-accent);
   border-color: var(--ui-accent);
 }
-.ui button.style-card:focus {
+.ui button.style-card[data-focused] {
   outline-offset: 6px;
 }
 .card-content {
@@ -692,4 +703,91 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.dev-panel button,
+.dev-panel select {
+  color: #ffffff;
+  background: rgb(255 255 255 / 0.08);
+  border: 0;
+  border-radius: 3px;
+  padding: 3px 6px;
+}
+.dev-panel button:hover,
+.dev-panel select:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+.dev-panel select option {
+  color: #1f2433;
+}
+
+/* The hints are the way to the game menu on a touch screen (main.ts). */
+.screen.hud .hud-hints {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Narrower than its panels (a phone held upright): every panel keeps to
+   the window, controls shrink to it, and a row's control goes under its
+   label. Godot's narrow layout stops at 800 px; a page can be narrower. */
+@media (max-width: 640px) {
+  .screen .centre {
+    padding: 8px;
+  }
+  .screen .panel {
+    min-width: 0 !important;
+    max-width: calc(100vw - 16px);
+    padding: 16px;
+  }
+  .screen .panel button,
+  .screen .panel select,
+  .screen .panel input {
+    min-width: 0 !important;
+  }
+  .screen .page {
+    min-width: 0 !important;
+  }
+  .screen .row {
+    flex-wrap: wrap;
+  }
+  .screen .row-label {
+    min-width: 0;
+  }
+  .screen .row > button,
+  .screen .row > select,
+  .screen .row > input:not([role="switch"]) {
+    width: 100%;
+  }
+  .join-row {
+    width: 100%;
+  }
+  .join-row .row-label {
+    flex: 0 0 64px;
+    min-width: 64px;
+  }
+  .join-row button[name="Value"] {
+    flex: 1 1 auto;
+  }
+  .rebind-row {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .rebind-row button {
+    width: 100%;
+  }
+  .picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .picker-grid .card-preview,
+  .picker-grid .card-slot {
+    width: 100% !important;
+    height: auto !important;
+    aspect-ratio: 16 / 9;
+  }
+  .title-card {
+    left: 8px;
+    right: 8px;
+    padding: 20px;
+  }
+  .title-name {
+    font-size: min(var(--title-size, 48px), 12vw) !important;
+  }
 }
