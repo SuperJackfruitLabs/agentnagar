@@ -331,3 +331,26 @@ export async function bootedStyle(style: string, args: readonly string[] = ["--c
   }
   return main;
 }
+
+/**
+ * main.ts booted in a page (a happy-dom test) on the district with its
+ * sample panels read, style `style` shown and launch options `args`, as
+ * `bootedMainInPage` boots it: settings in memory, the interface in the
+ * body, and the rest of the boot run (`begin`).
+ */
+export async function bootedInPageWithPanels(args: readonly string[], style = "voxel"): Promise<Main> {
+  document.body.replaceChildren();
+  const main = new Main(null, document.body);
+  main.settings = new Settings(new MemoryStore());
+  main.options = parse([...args, "--style=" + style]);
+  main.startInterface();
+  main.host.register(style, style === "pixel_art" ? () => new PixelArtPack() : PACKS_3D[style]);
+  main.host.setStyle(style, styleJson(style), assetsOf(style));
+  await main.host.prepare(style);
+  main.styles = main.host.discover();
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed(), districtPanels())) {
+    throw new Error("the world did not start");
+  }
+  main.begin();
+  return main;
+}

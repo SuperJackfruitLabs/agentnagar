@@ -1097,10 +1097,12 @@ export class MapScreen extends Screen {
     return true;
   }
 
-  /** A point of a pointer event in the map area's own pixels. */
-  private areaPoint(e: MouseEvent): Vec2 {
+  /** A point of a pointer event in the map area's own pixels; null for an event that has none. */
+  private areaPoint(e: MouseEvent): Vec2 | null {
     const r = this.mapArea.getBoundingClientRect();
-    return new Vec2(e.clientX - r.left, e.clientY - r.top);
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    return Number.isFinite(x) && Number.isFinite(y) ? new Vec2(x, y) : null;
   }
 
   /** The wheel zooms about the pointer: a notch at a time (a trackpad's many small steps add up to notches). */
