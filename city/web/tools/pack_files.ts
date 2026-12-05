@@ -138,7 +138,7 @@ export function siteFiles(): [string, string][] {
       }
     }
   }
-  for (const dir of Object.keys(PACKS)) {
+  for (const [dir] of listed) {
     const style = JSON.parse(readFileSync(join(ROOTS.styles, dir, "style.json"), "utf8"));
     // The style picker's preview, and the interface's frame (a nine-slice).
     if (existsSync(join(ROOTS.styles, dir, "assets", "preview.png"))) {

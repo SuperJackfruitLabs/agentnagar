@@ -448,13 +448,24 @@ export class UiTheme {
    */
   applyTo(root: HTMLElement): void {
     for (const [k, value] of Object.entries(this.vars)) {
-      root.style.setProperty(k, value);
+      root.style.setProperty(k, k === "--ui-frame" ? UiTheme.wholeUrl(value, root) : value);
     }
     root.dataset.focus = this.focusMode();
     root.dataset.panel = this.isNine(this.spec.panel) ? "nine" : String(this.spec.panel?.shape ?? "rounded") === "nine" ? "square" : String(this.spec.panel?.shape ?? "rounded");
     root.dataset.button = this.isNine(this.spec.button) ? "nine" : String(this.spec.button?.shape ?? "rounded") === "nine" ? "square" : String(this.spec.button?.shape ?? "rounded");
     root.dataset.pixel = this.spec.pixel_font === true ? "true" : "false";
     UiTheme.frameFilters(root, this);
+  }
+
+  /**
+   * `url("…")` made whole against the page: a relative url() in a custom
+   * property is read against the style sheet that uses it (under assets/ in
+   * a build), not against the page, so the frame was not found there.
+   */
+  private static wholeUrl(value: string, root: HTMLElement): string {
+    const m = /^url\("(.*)"\)$/.exec(value);
+    const base = root.ownerDocument?.baseURI;
+    return m === null || base === undefined || base === "" ? value : `url("${new URL(m[1], base).href}")`;
   }
 
   /**
