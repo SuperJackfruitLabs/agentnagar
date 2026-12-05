@@ -1,8 +1,9 @@
 //! A Godot extension exposing the city world as the `CityWorld` class, and
 //! the station computer's terminal grid as `TermGrid`.
 
-pub mod bridge;
 pub mod term;
+
+use city_client::Session;
 
 use godot::prelude::*;
 
@@ -16,7 +17,7 @@ unsafe impl ExtensionLibrary for CityExtension {}
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub struct CityWorld {
-    session: bridge::Session,
+    session: Session,
     /// The folder the manifest was read from (a `res://` path in a
     /// package), where sample panels are read (see `panel_json`).
     fixture_dir: GString,

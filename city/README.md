@@ -27,7 +27,9 @@ here makes a claim about any real agent, human or service.
 | `city-core` | The rules. No file, network, clock, thread or environment use; builds for `wasm32-unknown-unknown` |
 | `city-cli` | The `city` binary, plus the operations library it shares with MCP |
 | `city-mcp` | An MCP server over stdio exposing the same operations as tools |
-| `city-godot` | A Godot extension (`CityWorld`) exposing the world to the Godot client as JSON projections |
+| `city-client` | The client session every client drives: load, step, project for a viewer, join and play, replay. No engine; builds for `wasm32-unknown-unknown` |
+| `city-godot` | A Godot extension (`CityWorld`) exposing the `city-client` session to the Godot client as JSON projections |
+| `city-web` | The `city-client` session as a WebAssembly module with a plain C ABI and no imports, for the browser client (see its [README](crates/city-web/README.md)) |
 
 `city-mcp` calls the `city-cli` library, so the command line and MCP run the
 same code for every operation, including file handling, and cannot disagree.
@@ -521,7 +523,8 @@ packs are free.
 ## Tests
 
 `scripts/check.sh` runs every check: formatting, clippy with `-D warnings`, all
-tests, the wasm32 build of `city-core`, and the packaging script's tests.
+tests, the wasm32 builds of `city-core` and `city-web`, the browser module's
+Node smoke test, and the packaging script's tests.
 
 **Before merging.** There is no test CI, so run the whole list from `city/`
 and see each pass:
@@ -530,7 +533,10 @@ and see each pass:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build -p city-core --target wasm32-unknown-unknown
+cargo build -p city-core -p city-web --target wasm32-unknown-unknown
+scripts/build-web.sh
+cargo run -q -p city-web --example projection > /tmp/projection.json
+node crates/city-web/tests/smoke.mjs web/wasm/city_web.wasm /tmp/projection.json
 cargo test --release -p city-core -- --ignored scale_district
 python3 fixtures/district/generate.py --check
 python3 scripts/third_party_notices.py --check
@@ -545,6 +551,12 @@ scripts/build-godot.sh
 tests and the frame-rate benchmark. Of the Rust tests, `scale_district` is
 the only one plain `cargo test` skips; `ordinary_moves_settle_locally` keeps its split between
 local and whole-grid changes in the default run.
+
+The client session's tests live in `city-client`, so they run without Godot.
+`city-web`'s tests call its exported functions on the host through the same
+pointers a browser uses and check every answer against the session's own;
+`tests/smoke.mjs` runs the built module in Node with nothing imported and
+checks its district projection is byte for byte the native one.
 
 **Property tests.** Generated manifests and feeds check seven invariants after
 every tick:

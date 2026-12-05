@@ -1,5 +1,6 @@
 # Checks every pull request and every push to main. Three jobs run in
-# parallel: Rust (fmt, clippy, tests, the wasm32 core build), the fixtures
+# parallel: Rust (fmt, clippy, tests, the wasm32 builds of the core and the
+# browser module, and the module's Node smoke test), the fixtures
 # and style-kit tooling (Python and the glTF validator), and the Godot
 # client (headless import plus tests/run_all.gd against a freshly built
 # extension). All of it calls the repo's own scripts and test commands
@@ -60,8 +61,19 @@ jobs:
         run: cargo test --workspace
         working-directory: city
 
-      - name: city-core builds for wasm32 (the Godot client's target)
-        run: cargo build -p city-core --target wasm32-unknown-unknown
+      - name: city-core and city-web build for wasm32 (the clients' target)
+        run: cargo build -p city-core -p city-web --target wasm32-unknown-unknown
+        working-directory: city
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: The browser module imports nothing and projects as the native session does
+        run: |
+          scripts/build-web.sh
+          cargo run -q -p city-web --example projection > "$RUNNER_TEMP/projection.json"
+          node crates/city-web/tests/smoke.mjs web/wasm/city_web.wasm "$RUNNER_TEMP/projection.json"
         working-directory: city
 
   fixtures-and-kits:

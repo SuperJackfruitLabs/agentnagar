@@ -1,6 +1,7 @@
-//! The session behind the Godot `CityWorld` class, in plain Rust so it is
-//! tested without Godot. Everything crosses the boundary as JSON, with the
-//! same contracts the CLI and MCP use.
+//! The session behind every city client (the Godot `CityWorld` class, the
+//! browser's `city-web` module), in plain Rust so it is tested without an
+//! engine. Everything crosses the boundary as JSON, with the same contracts
+//! the CLI and MCP use.
 
 use city_contracts::{
     Arrivals, Catalogue, CityId, Command, CommandType, Event, FeedRecord, HumanTier, Manifest,
