@@ -50,6 +50,7 @@ import { WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack } from "./styles/style_pack";
 import { VoxelPack } from "./styles/voxel/pack";
+import { PixelArtPack } from "./styles/pixel_art/pack";
 
 const BUILD_HINT = "The city's world module is not built.\nRun: city/scripts/build-web.sh\nthen reload this page.";
 /** The sample panels the district's displays show, beside its manifest. */
@@ -195,6 +196,7 @@ export class Main {
     this.startInterface();
     this.host.stylesUrl = CityPaths.stylesDir();
     this.host.register("voxel", () => new VoxelPack());
+    this.host.register("pixel_art", () => new PixelArtPack());
 
     // Everything the page needs is asked for at once; the world loads while
     // the pack's pieces come down.

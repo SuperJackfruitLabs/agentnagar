@@ -25,6 +25,8 @@ interface Loaded {
 
 export class Assets {
   private readonly loaded = new Map<string, Loaded>();
+  /** Files that are not models, as read (see bytes). */
+  private readonly raw = new Map<string, Uint8Array>();
   /** Paths asked for that could not be read or parsed, with why. */
   readonly failed = new Map<string, string>();
   /** How many bytes each file read was. */
@@ -46,12 +48,18 @@ export class Assets {
   /** Fetches and parses every path of `paths` not loaded yet, together. */
   async preload(paths: Iterable<string>): Promise<void> {
     const loader = new GLTFLoader();
-    const wanted = [...new Set(paths)].filter((p) => !this.loaded.has(p) && !this.failed.has(p));
+    const wanted = [...new Set(paths)].filter((p) => !this.has(p) && !this.failed.has(p));
     await Promise.all(
       wanted.map(async (path) => {
         try {
           const bytes = await this.read(path);
           this.sizes.set(path, bytes.byteLength);
+          if (!path.endsWith(".glb")) {
+            // Any other file (a 2D pack's pictures) is kept as it was read,
+            // for its pack to decode (see bytes).
+            this.raw.set(path, new Uint8Array(bytes));
+            return;
+          }
           const gltf = await loader.parseAsync(bytes, "");
           let skinned = false;
           gltf.scene.traverse((o) => {
@@ -88,7 +96,12 @@ export class Assets {
   }
 
   has(path: string): boolean {
-    return this.loaded.has(path);
+    return this.loaded.has(path) || this.raw.has(path);
+  }
+
+  /** The bytes of a file that is not a model, as read; null when it was not. */
+  bytes(path: string): Uint8Array | null {
+    return this.raw.get(path) ?? null;
   }
 
   /** A new copy of the scene at `path`, or null when it was not loaded. */

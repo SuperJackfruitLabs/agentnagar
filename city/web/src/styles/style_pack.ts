@@ -24,6 +24,7 @@ import { point } from "../core/motion";
 import { NavQuery } from "../core/nav_query";
 import { free } from "../core/nodes";
 import type { TextSprite } from "../core/text_sprite";
+import type { SpriteSoftSet } from "../core/soft_contacts";
 
 /**
  * Every semantic key the district can emit but the catalogue's kinds (see
@@ -457,7 +458,7 @@ export class StylePack extends Group {
    * The clumps the pack drew on soft ground, as SoftContacts.bind takes
    * them; packs that draw any say.
    */
-  softInstances(): { multimesh: Object3D; reach: number }[] {
+  softInstances(): ({ multimesh: Object3D; reach: number } | SpriteSoftSet)[] {
     return [];
   }
 

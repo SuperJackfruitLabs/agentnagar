@@ -19,6 +19,7 @@ import { Main } from "../src/main";
 import { WorldDriver } from "../src/core/world_driver";
 import { StylePack } from "../src/styles/style_pack";
 import { VoxelPack } from "../src/styles/voxel/pack";
+import { PixelArtPack } from "../src/styles/pixel_art/pack";
 import type { SampleFiles } from "../src/core/station/sample_source";
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -209,6 +210,48 @@ export async function bootedMainInPage(args: readonly string[], options: { store
   }
   if (options.begin !== false) {
     main.begin();
+  }
+  return main;
+}
+
+// ---- The pixel-art pack (W7) ----
+
+/** A host with the pixel-art pack registered and its files loaded. */
+export async function pixelHost(): Promise<StyleHost> {
+  await cityModule();
+  const host = new StyleHost();
+  host.register("pixel_art", () => new PixelArtPack());
+  host.setStyle("pixel_art", styleJson("pixel_art"), assetsOf("pixel_art"));
+  await host.prepare("pixel_art");
+  return host;
+}
+
+/** The pixel-art pack built on the district's layout, shown by a host. */
+export async function pixelPack(): Promise<{ host: StyleHost; pack: PixelArtPack; model: SceneModel; motion: Motion; layout: Dict }> {
+  const host = await pixelHost();
+  const layout = await districtLayout();
+  const model = new SceneModel();
+  const motion = new Motion();
+  model.apply({ rooms: [], in_transit: [], time_of_day: 720 });
+  if (!host.activate("pixel_art", layout, model, motion, 0)) {
+    throw new Error("the pixel-art pack was not shown: " + host.lastError);
+  }
+  return { host, pack: host.pack as PixelArtPack, model, motion, layout };
+}
+
+/** main.ts booted on the district with launch options `args` and the pixel-art pack shown, without a page (as bootedMain). */
+export async function bootedPixelMain(args: readonly string[]): Promise<Main> {
+  const main = new Main(null, standInPage());
+  main.options = parse(args);
+  main.host.register("pixel_art", () => new PixelArtPack());
+  main.host.setStyle("pixel_art", styleJson("pixel_art"), assetsOf("pixel_art"));
+  await main.host.prepare("pixel_art");
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed())) {
+    throw new Error("the world did not start");
+  }
+  main.activate("pixel_art");
+  if (main.host.packDir !== "pixel_art") {
+    throw new Error("the pixel-art pack was not shown: " + main.host.lastError);
   }
   return main;
 }

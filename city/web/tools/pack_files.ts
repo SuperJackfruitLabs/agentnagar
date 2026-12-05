@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packFiles } from "../src/styles/pack_files.ts";
 import { KIT_PREFIX, PIECES } from "../src/styles/voxel/pieces.ts";
+import { pixelFiles } from "../src/styles/pixel_art/files.ts";
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const CITY = resolve(web, "..");
@@ -25,6 +26,11 @@ export const CITY = resolve(web, "..");
  */
 export const PACKS: Record<string, { prefix: string; pieces: readonly string[] }> = {
   voxel: { prefix: KIT_PREFIX, pieces: PIECES },
+};
+
+/** The 2D packs this build has, by folder name, and how each lists its files (the pack's own assetPaths). */
+export const PACKS_2D: Record<string, (style: Record<string, any>) => string[]> = {
+  pixel_art: pixelFiles,
 };
 
 /** Where each address the page asks under is read from. */
@@ -68,10 +74,14 @@ export function siteFiles(): [string, string][] {
   const add = (root: string, path: string): void => {
     out.set(`${root}/${path}`, join(ROOTS[root], path));
   };
-  for (const [dir, pack] of Object.entries(PACKS)) {
+  const listed: [string, (style: Record<string, any>) => string[]][] = [
+    ...Object.entries(PACKS).map(([dir, pack]): [string, (style: Record<string, any>) => string[]] => [dir, (style) => packFiles(style, pack.prefix, pack.pieces)]),
+    ...Object.entries(PACKS_2D),
+  ];
+  for (const [dir, files] of listed) {
     const style = JSON.parse(readFileSync(join(ROOTS.styles, dir, "style.json"), "utf8"));
     add("styles", `${dir}/style.json`);
-    for (const path of packFiles(style, pack.prefix, pack.pieces)) {
+    for (const path of files(style)) {
       add("styles", `${dir}/${path}`);
     }
     // The interface fonts: each font resource, the font file it names, and
