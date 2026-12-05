@@ -16,10 +16,8 @@
 // a renderer of its own (draw.ts) draws it with three.js in Godot's order;
 // what differs from Godot's renderer is said there.
 //
-// Left to later phases, each a stub below that says so: the displays' text
-// surfaces (W5: makeSurface, showSurface, labelLines; displayFace is ported,
-// as the workstation's screen needs it), the map's base picture (W5), the
-// player's marker (W3: makePlayerMarker). Pixel art shows no live feed: its
+// Left to a later phase, a stub below that says so: the player's marker
+// (W3: makePlayerMarker). Pixel art shows no live feed: its
 // screen is a handful of pixels, and glows instead (monitor.ts).
 
 import { OrthographicCamera } from "three";
@@ -29,8 +27,10 @@ import type { Dict } from "../../core/gd";
 import { Rect2, Vec2, Xform2, clampf, degToRad, fposmod, hashString, hashVector2i, moveToward, posmod, radToDeg, roundi, smoothstep } from "../../core/gd";
 import { point } from "../../core/motion";
 import type { SpriteSoftSet } from "../../core/soft_contacts";
-import { DOOR_S, STICK_DRAG_PX_PER_S, StylePack } from "../style_pack";
-import type { ScreenShown } from "../style_pack";
+import { DOOR_S, MAP_LETTERBOX, STICK_DRAG_PX_PER_S, StylePack, callDeferred } from "../style_pack";
+import type { MapPicture, ScreenShown } from "../style_pack";
+import * as Surfaces from "../surfaces";
+import { UiTheme } from "../../core/ui/ui_theme";
 import type { Colour } from "./canvas";
 import {
   AnimatedSprite2D,
@@ -70,6 +70,144 @@ export const MAST_PX = 4.0;
  * y, since they share this one index.
  */
 export const LABEL_Z = 10;
+/** The pixels between a display label's lines. */
+export const SURFACE_LINE_GAP_PX = 2;
+/** The widest line a display's label holds, in pixels: 22 of the pixel font's 8 px letters. */
+export const LABEL_MAX_PX = 176.0;
+/** The plate's border round its label, and the gap under it, over the face. */
+export const SURFACE_MARGIN_PX = 4;
+export const SURFACE_GAP_PX = 2;
+/** Pixels a metre the map's plan is drawn at before it is scaled up: 4 (1 px is 25 cm). */
+export const MAP_PX_PER_M = 4.0;
+/** Palette name, by the plan's own vocabulary for what it paints. */
+export const MAP_PALETTE: Readonly<Record<string, string>> = {
+  lawn: "leaf_light",
+  water: "water",
+  water_bank: "water_light",
+  street: "grey",
+  kerb: "dark",
+  tram_rail: "outline",
+  bridge_deck: "sand_light",
+  block: "stone",
+  outline: "outline",
+  tree_a: "leaf",
+  tree_b: "leaf_dark",
+  plaza: "sand_light",
+  park: "leaf",
+  path: "sand",
+  planks: "wood",
+  planks_seam: "wood_dark",
+};
+/** A building's roof colour on the plan, by its kind; any other reads as stone. */
+export const MAP_ROOF: Readonly<Record<string, string>> = { "guild-hall": "brick", library: "night_blue2" };
+export const MAP_DEFAULT_ROOF = "stone";
+/** How far from its centre, in pixels, a tree's round crown reaches. */
+export const MAP_TREE_RADIUS_PX = 3;
+/** The kinds the plan shows as a tree's dot. */
+export const MAP_TREE_KINDS = ["street-tree", "palm"];
+/** A great tree draws at its real crown radius. */
+export const MAP_ROOM_TREE_RADIUS_M = 4.6;
+
+/** "rrggbb" of a colour of the canvas. */
+export function colourHex(c: Colour): string {
+  const b = (v: number): string => Math.round(clampf(v, 0, 1) * 255).toString(16).padStart(2, "0");
+  return b(c.r) + b(c.g) + b(c.b);
+}
+
+/** A colour of the canvas from "#rrggbb". */
+export function htmlColour(hex: string): Colour {
+  const h = hex.replace("#", "");
+  const n = (i: number): number => parseInt(h.slice(i, i + 2), 16) / 255;
+  return colour(n(0), n(2), n(4), h.length >= 8 ? n(6) : 1);
+}
+
+/** The plan's picture: RGBA bytes, painted pixel by pixel (Godot's Image, as _map_paint uses it). */
+export class PlanImage {
+  readonly data: Uint8ClampedArray;
+
+  constructor(
+    readonly width: number,
+    readonly height: number,
+    fill: Colour | null = null,
+  ) {
+    this.data = new Uint8ClampedArray(width * height * 4);
+    if (fill !== null) {
+      this.fillRect(new Rect2(0, 0, width, height), fill);
+    }
+  }
+
+  set(x: number, y: number, c: Colour): void {
+    if (x >= 0 && y >= 0 && x < this.width && y < this.height) {
+      const i = (y * this.width + x) * 4;
+      this.data[i] = Math.round(c.r * 255);
+      this.data[i + 1] = Math.round(c.g * 255);
+      this.data[i + 2] = Math.round(c.b * 255);
+      this.data[i + 3] = Math.round(c.a * 255);
+    }
+  }
+
+  /** The colour at a pixel, as "rrggbb". */
+  hexAt(x: number, y: number): string {
+    const i = (y * this.width + x) * 4;
+    return [0, 1, 2].map((k) => this.data[i + k].toString(16).padStart(2, "0")).join("");
+  }
+
+  fillRect(r: Rect2, c: Colour): void {
+    const x0 = Math.max(0, r.x);
+    const y0 = Math.max(0, r.y);
+    const x1 = Math.min(this.width, r.x + r.w);
+    const y1 = Math.min(this.height, r.y + r.h);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        this.set(x, y, c);
+      }
+    }
+  }
+
+  /** The 1 px border of `r` (clipped to the image). */
+  outlineRect(r: Rect2, c: Colour): void {
+    if (r.w <= 0 || r.h <= 0) {
+      return;
+    }
+    for (let x = r.x; x < r.endX; x++) {
+      this.set(x, r.y, c);
+      this.set(x, r.endY - 1, c);
+    }
+    for (let y = r.y; y < r.endY; y++) {
+      this.set(r.x, y, c);
+      this.set(r.endX - 1, y, c);
+    }
+  }
+
+  /** Scaled by nearest-neighbour to `w` by `h`, as Godot's Image.resize with INTERPOLATE_NEAREST. */
+  resized(w: number, h: number): PlanImage {
+    const out = new PlanImage(w, h);
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(this.height - 1, Math.floor((y * this.height) / h));
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(this.width - 1, Math.floor((x * this.width) / w));
+        const i = (sy * this.width + sx) * 4;
+        out.data.set(this.data.subarray(i, i + 4), (y * w + x) * 4);
+      }
+    }
+    return out;
+  }
+}
+
+/** The plan as a map picture: on a canvas where the page has one, its pixels kept either way. */
+function imagePicture(image: PlanImage): MapPicture {
+  let canvas: HTMLCanvasElement | null = null;
+  if (typeof document !== "undefined") {
+    canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const g = canvas.getContext?.("2d") ?? null;
+    if (g !== null && typeof ImageData !== "undefined") {
+      g.putImageData(new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0);
+    }
+  }
+  return { canvas, width: image.width, height: image.height, colour: "", standIn: false, plan: image };
+}
 /**
  * A sub-pixel nudge, back in the sort order, for a multi-piece perch's
  * piece drawn at the placement's own point (the fountain's front half), so
@@ -805,21 +943,411 @@ export class PixelArtPack extends StylePack {
     };
   }
 
-  /** W5 fills this: a display's text as a compact label on a plate over its face (pack.gd make_surface). */
-  override makeSurface(_surface: Dict): Node2D | null {
-    return null;
+  /**
+   * A display's text as a compact label on a plate standing over the face
+   * its sprite draws (displayFace; else over the display anchor's top): a
+   * label in the style's pixel font at a whole-number scale of its grid
+   * (`surfaces.near.font` on `surfaces.near.grid`, which is `ui.pixel_base`
+   * for the display face; else the overlay's body face on
+   * `ui.pixel_base_body`), so every glyph is whole pixels, on a panel of
+   * the interface's colours. At 16 px a metre a display's face is a handful
+   * of pixels, with no room for headlines in the world, so showSurface
+   * draws at most two lines, and those only for the display in focus; the
+   * overlay and the map's List tab carry the rest. A display whose sprite
+   * draws no face (a bookshelf) shows only its chip. Its root stands at
+   * LABEL_Z, above every world sprite; it still y-sorts among other chips
+   * and labels, which share that index.
+   */
+  override makeSurface(surface: Dict): Node2D | null {
+    const near = this.resolve("surfaces", "near");
+    const ui: Dict = this.style.ui ?? {};
+    const colours: Dict = ui.colours ?? {};
+    const root = new Node2D("Surface_" + String(surface.id).replaceAll(":", "_"));
+    root.setMeta("placement_id", surface.id);
+    root.zIndex = LABEL_Z;
+    let at = (surface.pos as Vec2).div(100.0);
+    const building = this.buildingAt(at);
+    this.surfaceBuilding.set(String(surface.id), building);
+    // A display inside a closed (or roofed) building starts hidden:
+    // applyOpen shows it again once the cutaway opens that building and
+    // lifts its roof. Outdoors it is always shown.
+    root.visible = this.labelsShowIn(building);
+    let top = (Number(surface.height) + Number(surface.size.d)) / 100.0;
+    const face = this.displayFace(String(surface.id));
+    if (face !== null) {
+      at = face.at;
+      top = face.y + face.size.y / 2.0;
+    }
+    root.setMeta("chip_only", face === null);
+    root.pos = iso(at.x, at.y);
+    // The face's top, in pixels above its ground point (16 a metre).
+    root.setMeta("top_px", Math.round(top * 16.0));
+    const plate = new Node2D("Plate");
+    const edge = new Polygon2D("Edge");
+    edge.color = htmlColour(String(colours.panel_edge ?? "#3E5AA8"));
+    const fill = new Polygon2D("Fill");
+    fill.color = htmlColour(String(colours.panel ?? "#141B33"));
+    plate.add(edge);
+    plate.add(fill);
+    root.add(plate);
+    const label = new Label2D("Text");
+    const path = String(near.font ?? ui.font_body ?? "");
+    const skin = UiTheme.fromStyle(this.style);
+    const display = path === String(ui.font_display ?? "");
+    label.font = display ? skin.displayFont : skin.bodyFont;
+    label.setMeta("weight", display ? skin.displayWeight : skin.bodyWeight);
+    const bodyGrid = Math.trunc(Number(ui.pixel_base_body ?? ui.pixel_base ?? 10));
+    const grid = Math.trunc(Number(near.grid ?? (display ? (ui.pixel_base ?? 8) : bodyGrid)));
+    root.setMeta("grid", grid);
+    label.fontColor = htmlColour(String(near.colour ?? "#FFFFFF"));
+    label.outlineColor = colour(0.09, 0.11, 0.19);
+    label.outlineSize = 3;
+    root.add(label);
+    (this.world as Node2D).add(root);
+    return root;
   }
 
-  /** W5 fills this: shows a surface at a level (pack.gd show_surface). */
-  override showSurface(_id: string, _level: string): void {}
+  /** Placement ID -> the building its display stands in ("" outdoors). */
+  private readonly surfaceBuilding = new Map<string, string>();
 
-  /** W5 fills this: what a surface says at a level (pack.gd label_lines). */
-  labelLines(_id: string, _level: string): string[] {
-    return [];
+  /**
+   * Shows surface `id` at `level` on its plate: for the display in focus
+   * (surfaceFocus) near or open, its label (labelLines); for every other,
+   * and far, its chip. The largest whole-number scale of the grid, up to
+   * `surfaces.near.font_scale`, whose lines each fit LABEL_MAX_PX; the plate
+   * hugs them, centred over the face and standing on its top.
+   */
+  override showSurface(id: string, level: string): void {
+    const root = this.surfaces.get(id)?.node;
+    if (!(root instanceof Node2D)) {
+      return;
+    }
+    const label = root.getNode<Label2D>("Text") as Label2D;
+    const lines = this.labelLines(id, level, label);
+    const grid = Number(root.getMeta("grid"));
+    let scale = Math.max(1, Math.trunc(Number(this.resolve("surfaces", "near").font_scale ?? 1)));
+    while (scale > 1 && PixelArtPack.widest(label, lines, grid * scale) > LABEL_MAX_PX) {
+      scale -= 1;
+    }
+    const size = grid * scale;
+    label.fontSize = size;
+    label.text = lines.join("\n");
+    const lineHeight = PixelArtPack.fontHeight(label, size);
+    label.lineHeight = lineHeight + SURFACE_LINE_GAP_PX;
+    const need = new Vec2(Math.ceil(Math.min(PixelArtPack.widest(label, lines, size), LABEL_MAX_PX)), Math.ceil(lines.length * lineHeight + (lines.length - 1) * SURFACE_LINE_GAP_PX));
+    label.size = need;
+    label.pos = new Vec2(Math.round(-need.x / 2.0), Math.round(-Number(root.getMeta("top_px")) - SURFACE_GAP_PX - SURFACE_MARGIN_PX - need.y));
+    const plate = root.getNode("Plate") as Node2D;
+    const pw = need.x + SURFACE_MARGIN_PX * 2;
+    const ph = need.y + SURFACE_MARGIN_PX * 2;
+    plate.pos = label.pos.sub(new Vec2(SURFACE_MARGIN_PX, SURFACE_MARGIN_PX));
+    const rect = (x: number, y: number, w: number, h: number): Vec2[] => [new Vec2(x, y), new Vec2(x + w, y), new Vec2(x + w, y + h), new Vec2(x, y + h)];
+    (plate.getNode("Edge") as Polygon2D).polygon = rect(0, 0, pw, ph);
+    (plate.getNode("Fill") as Polygon2D).polygon = rect(1, 1, pw - 2, ph - 2);
   }
 
-  // W5 fills the district's plan for the map (pack.gd request_map and its
-  // _map_* helpers); until then the base class answers with a plain picture.
+  /**
+   * What surface `id` says at `level` in pixel art (a deviation from
+   * "within 8 m: headlines", for the style's resolution): far, not in
+   * focus, or with no drawn face, its chip; else at most two lines:
+   * "Sample" and the title for sample content, or the title and its first
+   * headline where that fits on a line of `label`'s font at the grid's size.
+   */
+  labelLines(id: string, level: string, label: Label2D): string[] {
+    const s = this.surfaces.get(id) as Dict;
+    const root = s.node as Node2D;
+    if (level === Surfaces.FAR || id !== this.surfaceFocus || root.getMeta<boolean>("chip_only", false) === true) {
+      return [Surfaces.text(s, Surfaces.FAR, 0)];
+    }
+    const lines = Surfaces.text(s, Surfaces.NEAR, 1).split("\n");
+    const headline = lines.length > 2 || (lines.length === 2 && lines[0] !== Surfaces.SAMPLE);
+    const out = lines.slice(0, lines.length - (headline ? 1 : 0));
+    if (headline && out.length < 2 && PixelArtPack.widest(label, [lines[lines.length - 1]], Number(root.getMeta("grid"))) <= LABEL_MAX_PX) {
+      out.push(lines[lines.length - 1]);
+    }
+    return out.slice(0, 2);
+  }
+
+  /** The widest of `lines` in `label`'s font at `fontSize`, in pixels. */
+  static widest(label: Label2D, lines: readonly string[], fontSize: number): number {
+    let widest = 0.0;
+    for (const line of lines) {
+      widest = Math.max(widest, Surfaces.measureLine(line, `${Number(label.getMeta("weight", 400))} ${fontSize}px ${label.font}`, fontSize).x);
+    }
+    return widest;
+  }
+
+  /** The height of a line of `label`'s font at `fontSize` (Font.get_height). */
+  static fontHeight(label: Label2D, fontSize: number): number {
+    return Surfaces.measureLine("Hg", `${Number(label.getMeta("weight", 400))} ${fontSize}px ${label.font}`, fontSize).y;
+  }
+
+  // ---- The map's base picture ----
+  // The isometric world has no top view, so the map is a fresh top-down
+  // plan of the district, drawn straight from the layout and scenery (never
+  // the sprites) in nothing but the style's 32-colour kit.
+
+  /** What requestMap was last asked, while its deferred paint is still pending; null once answered. */
+  private mapAskedPlan: { extent: Rect2; size: Vec2 } | null = null;
+
+  /** The palette's 32 day colours, as lowercase "rrggbb" keys (the plan paints in nothing else). */
+  paletteHexes(): Set<string> {
+    const out = new Set<string>();
+    for (const name of this.kit.palette.names) {
+      out.add(colourHex(this.kitColour(name)));
+    }
+    return out;
+  }
+
+  private mapColour(key: string): Colour {
+    return this.kitColour(MAP_PALETTE[key]);
+  }
+
+  /**
+   * Paints the district's plan at MAP_PX_PER_M over `extentM`, scales it up
+   * by nearest-neighbour to the smallest whole multiple that covers
+   * `sizePx`, brings it to exactly `sizePx` (see mapScaled), and emits
+   * `mapReady` a moment later; requests made before then share the one
+   * answer, drawn as the latest asks.
+   */
+  override requestMap(extentM: Rect2, sizePx: Vec2): void {
+    if (this.mapAskedPlan === null) {
+      callDeferred(() => this.paintMap());
+    }
+    this.mapAskedPlan = { extent: extentM, size: sizePx };
+  }
+
+  private paintMap(): void {
+    const asked = this.mapAskedPlan;
+    if (asked === null) {
+      return;
+    }
+    this.mapAskedPlan = null;
+    const image = PixelArtPack.mapScaled(this.mapPaint(asked.extent), asked.size);
+    this.mapReady.emit(imagePicture(image));
+  }
+
+  private mapPx(p: Vec2, e: Rect2): [number, number] {
+    return [roundi((p.x - e.x) * MAP_PX_PER_M), roundi((p.y - e.y) * MAP_PX_PER_M)];
+  }
+
+  private mapPxRect(r: Rect2, e: Rect2): Rect2 {
+    const [ax, ay] = this.mapPx(r.position, e);
+    const [bx, by] = this.mapPx(r.end, e);
+    return new Rect2(ax, ay, bx - ax, by - ay);
+  }
+
+  /**
+   * A street's segment as a band across its width, with a darker kerb line
+   * down each of its long edges (never its ends).
+   */
+  private mapStreet(img: PlanImage, e: Rect2, a: Vec2, b: Vec2, widthM: number): void {
+    const alongX = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+    const rectM = alongX ? new Rect2(Math.min(a.x, b.x), a.y - widthM / 2.0, Math.abs(b.x - a.x), widthM) : new Rect2(a.x - widthM / 2.0, Math.min(a.y, b.y), widthM, Math.abs(b.y - a.y));
+    const r = this.mapPxRect(rectM, e);
+    img.fillRect(r, this.mapColour("street"));
+    const kerb = this.mapColour("kerb");
+    if (alongX) {
+      for (let x = r.x; x < r.endX; x++) {
+        img.set(x, r.y, kerb);
+        img.set(x, r.endY - 1, kerb);
+      }
+    } else {
+      for (let y = r.y; y < r.endY; y++) {
+        img.set(r.x, y, kerb);
+        img.set(r.endX - 1, y, kerb);
+      }
+    }
+  }
+
+  /** A track's segment as two parallel dark rows (its rails), a pixel off either side of its centre. */
+  private mapTram(img: PlanImage, e: Rect2, a: Vec2, b: Vec2): void {
+    const alongX = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+    const pa = this.mapPx(a, e);
+    const pb = this.mapPx(b, e);
+    const rail = this.mapColour("tram_rail");
+    if (alongX) {
+      for (let x = Math.min(pa[0], pb[0]); x < Math.max(pa[0], pb[0]); x++) {
+        img.set(x, pa[1] - 1, rail);
+        img.set(x, pa[1] + 1, rail);
+      }
+    } else {
+      for (let y = Math.min(pa[1], pb[1]); y < Math.max(pa[1], pb[1]); y++) {
+        img.set(pa[0] - 1, y, rail);
+        img.set(pa[0] + 1, y, rail);
+      }
+    }
+  }
+
+  /** A tree's crown: a round blob `radius` px out from its centre, its two greens dithered in a checker, with a dark outline. */
+  private mapTree(img: PlanImage, e: Rect2, at: Vec2, radius: number): void {
+    const [cx, cy] = this.mapPx(at, e);
+    const a = this.mapColour("tree_a");
+    const b = this.mapColour("tree_b");
+    const outline = this.mapColour("outline");
+    const filled = new Set<string>();
+    const offs: [number, number][] = [];
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (dx * dx + dy * dy <= radius * radius + 3) {
+          filled.add(`${dx},${dy}`);
+          offs.push([dx, dy]);
+        }
+      }
+    }
+    for (const [dx, dy] of offs) {
+      img.set(cx + dx, cy + dy, posmod(dx + dy, 2) === 0 ? a : b);
+    }
+    for (const [dx, dy] of offs) {
+      for (const [nx, ny] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (!filled.has(`${dx + nx},${dy + ny}`)) {
+          img.set(cx + dx + nx, cy + dy + ny, outline);
+        }
+      }
+    }
+  }
+
+  /** A room's floor, by its template: the plaza paved, the café terrace in planks, the park a different green with its doors' paths across it. */
+  private mapRoomFloor(img: PlanImage, e: Rect2): void {
+    for (const r of CityGeometry.drawnRooms(this.manifest)) {
+      const area = CityGeometry.rectM(r.rect);
+      switch (String(r.template ?? "")) {
+        case "plaza":
+          img.fillRect(this.mapPxRect(area, e), this.mapColour("plaza"));
+          break;
+        case "cafe-terrace":
+          this.mapPlanks(img, e, area);
+          break;
+        case "park":
+          img.fillRect(this.mapPxRect(area, e), this.mapColour("park"));
+          this.mapParkPaths(img, e, r, area);
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  /** The café terrace's floor: a plank colour with a 1 px seam every metre across it. */
+  private mapPlanks(img: PlanImage, e: Rect2, area: Rect2): void {
+    const r = this.mapPxRect(area, e);
+    img.fillRect(r, this.mapColour("planks"));
+    const seam = this.mapColour("planks_seam");
+    for (let x = Math.ceil(area.x); x < area.endX; x++) {
+      const px = this.mapPx(new Vec2(x, area.y), e)[0];
+      for (let y = r.y; y < r.endY; y++) {
+        img.set(px, y, seam);
+      }
+    }
+  }
+
+  /** The park's paths, as the pack lays them out in the world: from each door, across then along, to the room's centre, a metre at a time. */
+  private mapParkPaths(img: PlanImage, e: Rect2, r: Dict, area: Rect2): void {
+    const path = this.mapColour("path");
+    const centre = new Vec2(Math.floor(area.center().x) + 0.5, Math.floor(area.center().y) + 0.5);
+    for (const door of r.doors ?? []) {
+      if (door.pos === null || door.pos === undefined) {
+        continue;
+      }
+      const p = CityGeometry.ptM(door.pos);
+      const start = new Vec2(clampf(Math.floor(p.x) + 0.5, area.x + 0.5, area.endX - 0.5), clampf(Math.floor(p.y) + 0.5, area.y + 0.5, area.endY - 0.5));
+      const onXEdge = Math.abs(p.y - area.y) < 0.05 || Math.abs(p.y - area.endY) < 0.05;
+      const corner = onXEdge ? new Vec2(start.x, centre.y) : new Vec2(centre.x, start.y);
+      for (const [a, b] of [[start, corner], [corner, centre]]) {
+        const steps = roundi(a.distanceTo(b));
+        for (let k = 0; k <= steps; k++) {
+          const c = a.lerp(b, k / Math.max(steps, 1));
+          img.fillRect(this.mapPxRect(new Rect2(Math.floor(c.x), Math.floor(c.y), 1, 1), e), path);
+        }
+      }
+    }
+  }
+
+  /**
+   * The plan itself, at MAP_PX_PER_M: lawn everywhere but the water, each
+   * room's own floor over that, streets with their kerbs and tram rows, the
+   * water with its bank line, the bridge deck, the buildings in their roof
+   * colour, the block lots, the trees and palms, and every great tree on
+   * top of all of it.
+   */
+  mapPaint(e: Rect2): PlanImage {
+    const w = Math.max(1, roundi(e.w * MAP_PX_PER_M));
+    const h = Math.max(1, roundi(e.h * MAP_PX_PER_M));
+    const img = new PlanImage(w, h, htmlColour(MAP_LETTERBOX));
+    for (const land of CityGeometry.ground(this.manifest, 0.0)) {
+      img.fillRect(this.mapPxRect(land, e), this.mapColour("lawn"));
+    }
+    this.mapRoomFloor(img, e);
+    const scenery: Dict[] = this.manifest.scenery ?? [];
+    for (const item of scenery) {
+      if (String(item.kind ?? "") === "street") {
+        const pts = CityGeometry.sceneryPoints(item);
+        const widthM = Number(item.width ?? 400) / 100.0;
+        for (let k = 1; k < pts.length; k++) {
+          this.mapStreet(img, e, pts[k - 1], pts[k], widthM);
+        }
+      }
+    }
+    for (const track of this.tracks()) {
+      for (let k = 1; k < track.points.length; k++) {
+        this.mapTram(img, e, track.points[k - 1], track.points[k]);
+      }
+    }
+    for (const item of scenery) {
+      if (String(item.kind ?? "") === "water") {
+        const r = this.mapPxRect(CityGeometry.rectM(item.rect), e);
+        img.fillRect(r, this.mapColour("water"));
+        img.outlineRect(r, this.mapColour("water_bank"));
+      }
+    }
+    for (const item of scenery) {
+      if (String(item.kind ?? "") === "bridge") {
+        img.fillRect(this.mapPxRect(CityGeometry.sceneryBounds(item), e), this.mapColour("bridge_deck"));
+      }
+    }
+    for (const b of CityGeometry.buildings(this.manifest, StylePack.kinds())) {
+      const r = this.mapPxRect(b.footprint, e);
+      img.fillRect(r, this.kitColour(MAP_ROOF[b.kind] ?? MAP_DEFAULT_ROOF));
+      img.outlineRect(r, this.mapColour("outline"));
+    }
+    const placed = CityGeometry.placements(this.manifest);
+    for (const p of placed) {
+      if ("block" in this.resolve("props", String(p.kind))) {
+        const r = this.mapPxRect(CityGeometry.lot(p), e);
+        img.fillRect(r, this.mapColour("block"));
+        img.outlineRect(r, this.mapColour("outline"));
+      }
+    }
+    for (const p of placed) {
+      if (MAP_TREE_KINDS.includes(String(p.kind))) {
+        this.mapTree(img, e, p.pos, MAP_TREE_RADIUS_PX);
+      }
+    }
+    const radius = roundi(MAP_ROOM_TREE_RADIUS_M * MAP_PX_PER_M);
+    for (const p of placed) {
+      if (String(p.kind) === "great-tree") {
+        this.mapTree(img, e, p.pos, radius);
+      }
+    }
+    return img;
+  }
+
+  /**
+   * `image` scaled by nearest-neighbour to the smallest whole multiple that
+   * covers `sizePx`, then down to exactly `sizePx`, still by nearest: the
+   * whole extent over the whole picture, as the map's pins expect, and
+   * never a colour outside the plan's.
+   */
+  static mapScaled(image: PlanImage, sizePx: Vec2): PlanImage {
+    const wantW = Math.max(Math.round(sizePx.x), 1);
+    const wantH = Math.max(Math.round(sizePx.y), 1);
+    const k = Math.max(1, Math.max(Math.ceil(wantW / image.width), Math.ceil(wantH / image.height)));
+    let scaled = image.resized(image.width * k, image.height * k);
+    if (scaled.width !== wantW || scaled.height !== wantH) {
+      scaled = scaled.resized(wantW, wantH);
+    }
+    return scaled;
+  }
 
   /** W3 fills this: the lamp-yellow arrow over the local player's head (pack.gd make_player_marker). */
   makePlayerMarker(): Node2D | null {
@@ -1885,6 +2413,16 @@ export class PixelArtPack extends StylePack {
     }
     for (const n of shell.low) {
       n.visible = open;
+    }
+    // A surface inside this building draws at LABEL_Z, above the world,
+    // so the y-sort no longer hides it behind the roof or the near walls
+    // just toggled: show or hide it here instead (hidden under a kept roof
+    // too).
+    for (const [sid, b] of this.surfaceBuilding) {
+      const node = this.surfaces.get(sid)?.node;
+      if (b === id && node instanceof Node2D) {
+        node.visible = open && !this.keepRoofs;
+      }
     }
     // A name tag inside this building draws at LABEL_Z, above the world: show or hide it here instead.
     for (const [occ, b] of this.inBuilding) {

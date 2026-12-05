@@ -4,11 +4,13 @@
 // plaque, kiosk, steps, low wall, fountain and meadow come from the style's
 // kit; a perch has a seat at each sit anchor, and its sitters are drawn on
 // them; and a meadow is planted inside its lot, as instances whose bend
-// weight (the kit's second UV's x) rises from root to tip. The tests of a
-// display's text are not ported (the displays' surfaces come with W5), nor
-// the pixel-art ones (W7); the phases' test notes under evidence/ list each.
+// weight (the kit's second UV's x) rises from root to tip; a display's
+// text lies on the face it draws and fits it. The pixel-art tests are in
+// things_to_use.pixel.test.ts. Without a page that draws, a display's text
+// is measured by the rule of thumb in surfaces.ts (Label3D), which the fit
+// is then held to.
 
-import { Vector3 } from "three";
+import { Matrix4, Vector3 } from "three";
 import type { Object3D } from "three";
 import { expect, test, vi } from "vitest";
 import { parse } from "../src/core/args";
@@ -20,9 +22,11 @@ import { meshAabb, surfacesOf, toWorld } from "../src/core/nodes";
 import { Main } from "../src/main";
 import type { KitTown } from "../src/styles/kit_town";
 import type { Pack3D } from "../src/styles/pack_3d";
-import { MEADOW_RANGE_M } from "../src/styles/pack_3d";
+import { MEADOW_RANGE_M, SURFACE_LIFT_M } from "../src/styles/pack_3d";
+import type { Label3D } from "../src/styles/surfaces";
+import * as Surfaces from "../src/styles/surfaces";
 import { StylePack } from "../src/styles/style_pack";
-import { PACKS_3D, assetsOf, cityModule, districtFeed, districtManifest, standInPage, styleJson } from "./suite";
+import { PACKS_3D, assetsOf, bootedStyle, cityModule, districtFeed, districtManifest, standInPage, styleJson } from "./suite";
 
 // Each test here boots a client for every style it takes, one after
 // another: more time than a test is given by default, on a busy machine.
@@ -269,6 +273,82 @@ test("a meadow is planted inside its lot with bend weights", async () => {
       }
       expect(Math.abs(lo) < 0.01 && Math.abs(hi - 1) < 0.01, `${style}: bend weights run 0 to 1 (${lo.toFixed(2)}..${hi.toFixed(2)})`).toBe(true);
       expect(root < 0.01 && tip > 0.99, `${style}: 0 at the roots, 1 at the tips`).toBe(true);
+    }
+  }
+});
+
+/** A display's drawn face: its middle, its outward normal and its size (Godot's Transform3D basis). */
+function faceOf(m: Matrix4): { origin: Vector3; out: Vector3; w: number; h: number } {
+  const bx = new Vector3();
+  const by = new Vector3();
+  const bz = new Vector3();
+  m.extractBasis(bx, by, bz);
+  return { origin: new Vector3().setFromMatrixPosition(m), out: bz.clone().negate(), w: bx.length(), h: by.length() };
+}
+
+test("a display mounts its text on the face it draws", async () => {
+  for (const style of STYLES) {
+    const main = await bootedStyle(style);
+    const pack = main.host.pack as Pack3D;
+    for (const id of DISPLAYS) {
+      const s = pack.surfaces.get(id) as Dict;
+      const drawn = pack.displayFace(id);
+      expect(drawn !== null, `${style}: ${id}'s piece carries its display node`).toBe(true);
+      if (drawn === null) {
+        continue;
+      }
+      const face = faceOf(drawn);
+      const t = degToRad(Number(s.facing));
+      const normal = new Vec2(Math.sin(t), -Math.cos(t));
+      expect(new Vec2(face.out.x, face.out.z).normalized().dot(normal) > 0.99, `${style}: ${id}'s face looks out along its anchor`).toBe(true);
+      const at = new Vec2(face.origin.x, face.origin.z);
+      expect(at.distanceTo((s.pos as Vec2).div(100.0)) < 0.1, `${style}: ${id}'s face is by its display anchor`).toBe(true);
+      const bottom = Number(s.height) / 100.0;
+      const top = bottom + Number(s.size.d) / 100.0;
+      expect(face.origin.y > bottom && face.origin.y < top, `${style}: ${id}'s face is ${face.origin.y} m up, in its anchor's span`).toBe(true);
+      const label = s.node as Label3D;
+      expect(new Vec2(label.position.x, label.position.z).distanceTo(at.add(normal.mul(SURFACE_LIFT_M))) < 0.01, `${style}: ${id}'s text is mounted on its face`).toBe(true);
+    }
+  }
+});
+
+test("a displays text fits its face", async () => {
+  for (const style of STYLES) {
+    const main = await bootedStyle(style);
+    const pack = main.host.pack as Pack3D;
+    const notices: Dict = pack.surfaces.get("placement:square-noticeboard")?.panel;
+    expect(notices.type, `${style}: the noticeboard's panel`).toBe("Notices");
+    for (const id of DISPLAYS) {
+      const s = pack.surfaces.get(id) as Dict;
+      const drawn = pack.displayFace(id);
+      if (drawn === null) {
+        expect(false, `${style}: ${id} draws its face`).toBe(true);
+        continue;
+      }
+      const face = faceOf(drawn);
+      const anchorW = Number(s.size.w) / 100.0;
+      const anchorH = Number(s.size.d) / 100.0;
+      expect(face.w > anchorW * 0.5 && face.w < anchorW * 1.5 && face.h > anchorH * 0.5 && face.h <= anchorH + 0.01, `${style}: ${id}'s display node carries its drawn face's size (${face.w} x ${face.h})`).toBe(true);
+      const own = s.panel;
+      for (const [level, panel] of [[Surfaces.NEAR, own], [Surfaces.FAR, own], [Surfaces.NEAR, notices]] as [string, Dict][]) {
+        s.panel = panel;
+        s.level = level;
+        pack.showSurface(id, level);
+        const label = s.node as Label3D;
+        const size = label.textSize(label.text, label.fontSize).mul(label.pixelSize);
+        const wrap = label.width * label.pixelSize;
+        expect(wrap <= face.w * 0.9 + 0.001, `${style}: ${id}'s text wraps within its face`).toBe(true);
+        expect(size.x <= Math.min(face.w, anchorW) * 0.9 + 0.001 && size.y <= Math.min(face.h, anchorH) * 0.9 + 0.001, `${style}: ${id}'s ${level} text (${panel.type}), ${size.x} x ${size.y} m, fits its face`).toBe(true);
+        const bottom = face.origin.y - face.h / 2.0;
+        expect(label.position.y - size.y >= bottom - 0.001 && label.position.y <= face.origin.y + face.h / 2.0, `${style}: ${id}'s ${level} text runs on its face`).toBe(true);
+        if (s.panel?.sample === true) {
+          expect(label.text.includes("Sample"), `${style}: ${id}'s ${level} text says Sample`).toBe(true);
+        }
+        if (level === Surfaces.NEAR) {
+          expect(label.text.startsWith("Sample\n") || s.panel?.sample !== true, `${style}: ${id}'s near text starts Sample`).toBe(true);
+        }
+      }
+      s.panel = own;
     }
   }
 });

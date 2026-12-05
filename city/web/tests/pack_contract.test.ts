@@ -23,7 +23,9 @@ import { SceneModel } from "../src/core/scene_model";
 import { KitTown, chunksOf } from "../src/styles/kit_town";
 import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
-import { STYLES_3D, districtLayout, districtManifest, hostWith, styleJson } from "./suite";
+import { STYLES_3D, assetsOf, districtLayout, districtManifest, hostWith, styleJson } from "./suite";
+import { PixelArtPack } from "../src/styles/pixel_art/pack";
+import * as Surfaces from "../src/styles/surfaces";
 
 const KINDS: Dict[] = [
   { type: "GuildAgent" },
@@ -112,10 +114,40 @@ test("every pack honours the contract", async () => {
   }
 });
 
-// Not ported: test_every_pack_declares_and_draws_surfaces. The displays'
-// surfaces (Surfaces, the host's `surfaces` and `updateSurfaces`, a pack's
-// `surfaces` and `surfaceText`) come in a later phase. That a style maps
-// `surfaces/far`, `near` and `open` is held above, by `unmapped`.
+// Over every pack: the five 3D packs and pixel art.
+test("every pack declares and draws surfaces", async () => {
+  const h = await hostWith();
+  h.register("pixel_art", () => new PixelArtPack());
+  h.setStyle("pixel_art", styleJson("pixel_art"), assetsOf("pixel_art"));
+  await h.prepare("pixel_art");
+  const m = manifest();
+  const displays: Dict[] = Surfaces.ofLayout(m, StylePack.kinds());
+  expect(displays.length >= 7, `the district has its displays (${displays.length})`).toBe(true);
+  const notices = { type: "Notices", title: "Notices", sample: true, items: [{ date: "2026-09-01", headline: "First", body: "B" }] };
+  for (const d of displays) {
+    d.panel = d.id === "placement:square-noticeboard" ? notices : {};
+  }
+  h.surfaces = displays;
+  for (const dir of h.discover()) {
+    const style = styleJson(dir);
+    const surfaces: Dict = style.surfaces ?? {};
+    expect(Object.keys(surfaces), dir + " declares surfaces far, near and open").toEqual(["far", "near", "open"]);
+    expect(String(surfaces.far?.icon_key ?? ""), dir + ": far draws the chip").toBe("chip");
+    const near: Dict = surfaces.near ?? {};
+    expect("colour" in near && Math.trunc(Number(near.font_scale ?? 0)) >= 1 && Math.trunc(Number(near.max_lines ?? 0)) === 3, dir + ": near has a colour, a whole font scale and three lines").toBe(true);
+    expect(h.activate(dir, m, occupantsModel(), new Motion(), 0.0), dir + " builds: " + h.lastError).toBe(true);
+    const pack = h.pack as StylePack;
+    expect(pack.surfaces.size, dir + " knows every display").toBe(displays.length);
+    for (const [id, s] of pack.surfaces) {
+      expect(s.node !== null, dir + " draws " + id).toBe(true);
+    }
+    h.updateSurfaces(null);
+    expect(pack.surfaceText("placement:square-noticeboard"), dir + ": the chip far away").toBe("Noticeboard · Sample");
+    h.updateSurfaces(pack.surfaces.get("placement:square-noticeboard")?.pos as Vec2);
+    expect(pack.surfaceText("placement:square-noticeboard"), dir + ": the headlines near").toBe("Sample\nNotices\n2026-09-01 · First");
+    expect(pack.missing.includes("surfaces/near"), dir + " maps surfaces/near").toBe(false);
+  }
+});
 
 // Not ported: test_2d_occupants_are_depth_sorted_with_the_scenery. It reads
 // the 2D packs alone (pixel art), and there is none here.

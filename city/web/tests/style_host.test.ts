@@ -8,7 +8,9 @@
 // tests/fixtures/fake_pack and broken_pack); here packs are registered by
 // name (see src/core/style_host.ts), so the two fixture packs are written
 // out below and registered under their folders' names, each with the
-// style.json the Godot fixture has. No test here loops over the styles; the
+// style.json the Godot fixture has. The map's picture is answered a moment
+// later (a microtask, Godot's call_deferred), which a test waits out with
+// a timer. No test here loops over the styles; the
 // one that finds packs in order also finds the five 3D packs this client
 // has in theirs.
 
@@ -19,11 +21,13 @@ import type { Object3D } from "three";
 import { expect, test } from "vitest";
 import { CityWorld } from "../src/core/city_world";
 import type { Dict } from "../src/core/gd";
-import { Vec2 } from "../src/core/gd";
+import { Rect2, Vec2 } from "../src/core/gd";
+import * as CityGeometry from "../src/core/city_geometry";
 import { Motion } from "../src/core/motion";
 import { SceneModel } from "../src/core/scene_model";
 import { StyleHost } from "../src/core/style_host";
-import { StylePack } from "../src/styles/style_pack";
+import { StylePack, callDeferred, plainPicture } from "../src/styles/style_pack";
+import type { MapPicture } from "../src/styles/style_pack";
 import { CITY, PACKS_3D, STYLES_3D, cityModule, districtFeed, districtManifest, styleJson } from "./suite";
 
 const FAKE = "fake_pack";
@@ -70,6 +74,20 @@ class FakePack extends StylePack {
 
   override place(id: string, posCm: Vec2, _dir: Vec2): void {
     this.places.set(id, posCm);
+  }
+
+  /** How many map pictures were asked of this pack, and whether it answers them with a stand-in. */
+  mapAsks = 0;
+  mapStandIn = false;
+
+  override requestMap(extentM: Rect2, sizePx: Vec2): void {
+    this.mapAsks += 1;
+    if (!this.mapStandIn) {
+      super.requestMap(extentM, sizePx);
+      return;
+    }
+    const picture = StylePack.standIn(plainPicture(Math.max(sizePx.x, 1), Math.max(sizePx.y, 1), "#000000"));
+    callDeferred(() => this.mapReady.emit(picture));
   }
 }
 
@@ -441,3 +459,72 @@ test("walkers small on screen are moved less often", async () => {
 //   test_the_map_picture_is_kept_until_the_size_or_the_style_changes
 //   test_a_stand_in_map_picture_is_not_kept
 //   test_a_kept_picture_at_least_as_large_answers_a_smaller_ask
+
+/** The frame after: what was deferred has run (Godot's `await process_frame`). */
+const nextFrame = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+// The map's picture is kept (map spec section 4): the same request again
+// is answered with the same picture, without the pack drawing it again,
+// until the size or the style changes.
+test("the map picture is kept until the size or the style changes", async () => {
+  const h = await host();
+  const m = manifest();
+  expect(h.activate(FAKE, m, new SceneModel(), new Motion(), 0.0), "shown").toBe(true);
+  const extent = CityGeometry.extent(m);
+  const got: MapPicture[] = [];
+  h.mapReady.connect((t) => got.push(t));
+  h.requestMap(extent, new Vec2(320, 200));
+  await nextFrame();
+  expect(got.length, "answered").toBe(1);
+  h.requestMap(extent, new Vec2(320, 200));
+  await nextFrame();
+  expect(got.length, "answered again").toBe(2);
+  expect(got[1], "with the picture kept").toBe(got[0]);
+  h.requestMap(extent, new Vec2(640, 400));
+  await nextFrame();
+  expect(got.length === 3 && got[2] !== got[1], "a new size is drawn anew").toBe(true);
+  expect([got[2].width, got[2].height], "at that size").toEqual([640, 400]);
+  h.activate(FAKE, m, new SceneModel(), new Motion(), 0.0);
+  h.requestMap(extent, new Vec2(640, 400));
+  await nextFrame();
+  expect(got.length === 4 && got[3] !== got[2], "the style shown again draws it anew").toBe(true);
+});
+
+// A stand-in (a 3D pack given no picture to copy answers with the plain
+// letterbox) is not kept: the next request asks the pack again.
+test("a stand in map picture is not kept", async () => {
+  const h = await host();
+  const m = manifest();
+  expect(h.activate(FAKE, m, new SceneModel(), new Motion(), 0.0), "shown").toBe(true);
+  fake(h).mapStandIn = true;
+  const extent = CityGeometry.extent(m);
+  const got: MapPicture[] = [];
+  h.mapReady.connect((t) => got.push(t));
+  h.requestMap(extent, new Vec2(320, 200));
+  await nextFrame();
+  expect(got.length, "answered").toBe(1);
+  h.requestMap(extent, new Vec2(320, 200));
+  await nextFrame();
+  expect(fake(h).mapAsks, "asked of the pack again").toBe(2);
+  expect(got.length, "and answered").toBe(2);
+});
+
+// A kept picture at least as large as asked answers a smaller request; a
+// larger one is drawn anew.
+test("a kept picture at least as large answers a smaller ask", async () => {
+  const h = await host();
+  const m = manifest();
+  expect(h.activate(FAKE, m, new SceneModel(), new Motion(), 0.0), "shown").toBe(true);
+  const extent = CityGeometry.extent(m);
+  const got: MapPicture[] = [];
+  h.mapReady.connect((t) => got.push(t));
+  h.requestMap(extent, new Vec2(640, 400));
+  await nextFrame();
+  h.requestMap(extent, new Vec2(320, 200));
+  await nextFrame();
+  expect(fake(h).mapAsks, "not drawn again").toBe(1);
+  expect(got.length === 2 && got[1] === got[0], "answered with the larger picture kept").toBe(true);
+  h.requestMap(extent, new Rect2(0, 0, 640, 401).size);
+  await nextFrame();
+  expect(fake(h).mapAsks, "a larger ask is drawn anew").toBe(2);
+});

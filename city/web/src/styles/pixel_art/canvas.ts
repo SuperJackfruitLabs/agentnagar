@@ -415,6 +415,8 @@ export class Label2D extends Node2D {
   size = new Vec2(120, 24);
   /** The font family the picture is drawn in. */
   font = "sans-serif";
+  /** A line's height in pixels, the gap below it included; 0 for the renderer's own rule. */
+  lineHeight = 0;
 
   get text(): string {
     return this.textValue;
