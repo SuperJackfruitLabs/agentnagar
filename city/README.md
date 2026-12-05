@@ -27,8 +27,8 @@ here makes a claim about any real agent, human or service.
 | `city-core` | The rules. No file, network, clock, thread or environment use; builds for `wasm32-unknown-unknown` |
 | `city-cli` | The `city` binary, plus the operations library it shares with MCP |
 | `city-mcp` | An MCP server over stdio exposing the same operations as tools |
-| `city-client` | The client session every client drives: load, step, project for a viewer, join and play, replay. No engine; builds for `wasm32-unknown-unknown` |
-| `city-godot` | A Godot extension (`CityWorld`) exposing the `city-client` session to the Godot client as JSON projections |
+| `city-client` | The client session every client drives: load, step, project for a viewer, join and play, replay; and the station computer's terminal grid (`term::Grid`, over `vt100`). No engine; builds for `wasm32-unknown-unknown` |
+| `city-godot` | A Godot extension (`CityWorld`, `TermGrid`) exposing the `city-client` session to the Godot client as JSON projections, and its terminal grid |
 | `city-web` | The `city-client` session as a WebAssembly module with a plain C ABI and no imports, for the browser client (see its [README](crates/city-web/README.md)) |
 
 `city-mcp` calls the `city-cli` library, so the command line and MCP run the

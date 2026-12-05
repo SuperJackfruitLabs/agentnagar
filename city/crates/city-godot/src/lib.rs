@@ -1,9 +1,7 @@
 //! A Godot extension exposing the city world as the `CityWorld` class, and
 //! the station computer's terminal grid as `TermGrid`.
 
-pub mod term;
-
-use city_client::Session;
+use city_client::{Session, term};
 
 use godot::prelude::*;
 

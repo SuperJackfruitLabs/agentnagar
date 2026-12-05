@@ -1,7 +1,8 @@
 //! `Grid`, a terminal screen driven by the `vt100` crate: it parses PTY
 //! bytes and hands back the rendered rows, cursor and terminal modes the
-//! station computer's Terminal app draws. Plain Rust, tested without Godot;
-//! `TermGrid` in `lib.rs` is a thin wrapper around it.
+//! station computer's Terminal app draws. Plain Rust, tested without an
+//! engine; the Godot `TermGrid` class (`city-godot`) and the browser's
+//! `city_term_*` exports (`city-web`) are thin wrappers around it.
 
 use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
