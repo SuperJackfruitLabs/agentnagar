@@ -69,3 +69,25 @@ view throughout, as Godot holds it.
 **The panel screen (W5)**
 
 - `test_panels.gd`'s remaining five were listed by W1 for W5 and stay there.
+
+## After the merge
+
+`npm test` (`npx vitest run --maxWorkers=2`): 73 files. The player's tests
+now run where Godot's do, every pack drawn by itself (`bootedMainInStyle`
+in `tests/suite.ts`):
+
+| Web test | Now |
+|---|---|
+| `door_entry.test.ts` | 6 of 6: every style, pixel art's keys included, and the check that all six styles were found |
+| `interact.test.ts` | 23 of 23, on low-poly tropical; the overlay held as Godot holds it (the PanelScreen on top, its text) |
+| `first_person.test.ts` | 18 of 18, on low-poly tropical; the eye tests in low-poly and voxel, and low-poly and anime; `c keeps the roofs on` still leaves out its step into pixel art |
+| `spec_controls.test.ts` | 7 of 7; every pack's reticle, pixel art's included |
+| `avatar.test.ts` | 16 of 16; the every-pack tests over all six, the walking view in low-poly and pixel art |
+| `gate_player.test.ts` | 2 of 2, on low-poly tropical, switching through all six |
+| `ride.test.ts` | 17 of 17: the map's Go test added; the first-person ride on low-poly. Its follow of the tram is still counted from the frame the view starts following: in low-poly too the view falls short of 3 m by the end (why was not found) |
+| `panels.test.ts` | 3 of 8: the two player tests held to the overlay as Godot's are; the other five are the displays' phase's |
+| `collision_audit.test.ts` | 12 of 13: the budget over all five 3D styles; the pixel garden gate's test needs `solids_2d.gd` |
+
+Still not ported: `test_collision_audit.gd`'s pixel-art test, and pixel
+art in the collision audit (`solids_2d.gd`); `test_first_person.gd`'s step
+into pixel art in `test_c_keeps_the_roofs_on`.

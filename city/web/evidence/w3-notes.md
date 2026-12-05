@@ -252,3 +252,58 @@ is not with its reason, is in [`w3-tests.md`](w3-tests.md).
   `core/args.ts` (first person is no longer said as not built),
   `tests/main.test.ts` (its launch-options expectation, likewise), and
   `styles/voxel/pack.ts` (the marker).
+
+## After the merge
+
+`web/player` was merged with `feat/city-web-three` (the four other 3D
+styles and live switching, the pixel-art pack, the map and the displays'
+panels, the station computer). The hand-overs above are gone: reading
+opens the panel, using a workstation opens the computer, and the map's Go
+walks the player.
+
+- **The overlay** is opened where `interaction_controller.gd` opens it
+  (`InteractionController.openPanel`, `panelOf`, `sourceOf`, `displays`);
+  `main.ts`'s copies of them are gone. `surfaces.ts` and `panel_screen.ts`
+  use `Interact.worldPoint`, `capabilitiesOf` and `verb`.
+- **The map's Go** sends the player's own Go to a room (StopUsing first
+  when seated) and says "Can't go there: …" on a refusal. "You are here",
+  its facing and the displays' focus are the player where it shows
+  (main.gd's `_you`, `_you_facing`, `_surface_focus`).
+- **The station computer**: `deskOf` is the controller's `desk_of`,
+  `stopUsingAt` stands the player up and offers the computer again, watch
+  mode follows the player's cell, and the screens are fed from `you()`.
+- **First person lives in `StyleHost`**, as in Godot: `firstPerson`,
+  `setFpv`, roofs kept on, the building kept whole round the eye, the view
+  carried over a switch; `setAvatar` marks the player in the pack.
+- **Every style marks the player**: low-poly (jackfruit), anime
+  (vermilion), neon noir (cyan), solarpunk (jade) and voxel (yellow) rings,
+  and pixel art's lamp-yellow arrow over the head; pixel art draws the 2D
+  reticle, a diamond, on its own projection. `fpv-in-2d` decides what F
+  does there (the note, with or without the offer of low-poly).
+- **The orbit camera's right-drag** turns by device pixels, as Godot's
+  does (twice as far as before on this laptop's screen).
+- **The collision audit** reads all five 3D styles: every gate 0 in each,
+  as Godot's budget has it. The pixel-art pack's sprites need
+  `solids_2d.gd`, which is not ported.
+
+Driven in Chrome (the built site, `?style=voxel&crowd=60`, 1280 × 662),
+captured once each as `w3-merge-*.png`:
+
+| Pressed | What happened |
+|---|---|
+| (load) | rode in to the Square's stop |
+| a click on the noticeboard | walked to it and read it; the panel opened, "Noticeboard · Sample · Notices from the city · v0.0.3: the boulevard tram…" (`w3-merge-panel.jpg`) |
+| Esc | the panel closed, the reading went on ("Stop reading"); Space stood up from it |
+| a click on a workstation's chair | walked there and used it; the station computer opened on Sample station (`w3-merge-computer.png`) |
+| Esc | the computer closed and the player stood up |
+| M; the library picked (`city.map.select`, the map's own selection); Enter | the map's card for the library (`w3-merge-map.png`); Go: the player walked into the reading room (`w3-merge-map-arrived.jpg`) |
+| a click on the north platform; Space | "Wait for the tram"; waited, boarded, "Next: Avenue" (`w3-merge-aboard.jpg`), stepped off at the line's end |
+| W held; Esc; Visual style; the low-poly card; Esc, Esc | the style switched to low-poly tropical with the player in it (`w3-merge-lowpoly.jpg`) |
+| F; the mouse 100 px right | first person in low-poly (`w3-merge-lowpoly-fpv.png`) |
+| the same to pixel art; W held 2 s | walked north-west in pixel art, the arrow over the head (`w3-merge-pixel.png`) |
+| F | "First-person view is available in the 3D styles." |
+
+Not checked in Chrome: touch, and the pixel art pack's reticle (held by
+`spec_controls.test.ts` and `interact.test.ts`). Seen in passing and not
+this phase's: the map's category icons are fetched from `/assets/map/` and
+answer 404 in the built site (they are served at `/map/`).
