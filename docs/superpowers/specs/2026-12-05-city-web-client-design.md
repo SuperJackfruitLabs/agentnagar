@@ -178,3 +178,39 @@ written up.
   land. The file-for-file layout is there to keep that cheap, not to make it free.
 - **Three.js moves.** It releases every five to six weeks and any release may break.
   The version is pinned exactly and raised on purpose.
+
+## Status
+
+Added 2026-12-06, after W8. Every phase landed on the branch, each with its
+tests green and its notes in `city/web/evidence/`. The test (W1) passed its
+gate, so the work went on.
+
+| Phase | Landed | Notes |
+|---|---|---|
+| W0 | `city-client` and `city-web`; the district's final projection hashes the same natively, under Node and in Chrome | `city/crates/city-web/README.md`, and `w1-notes.md` ("The core is the same core") |
+| W1 | The voxel district, public view; the three targets met | `w1-notes.md`, `w1-tests.md` |
+| W2 | Low-poly tropical, anime, solarpunk and neon noir; switching live | `w2-notes.md`, `w2-tests.md` |
+| W3 | The player | `w3-notes.md`, `w3-tests.md` |
+| W4 | The interface in six skins | `w4-notes.md`, `w4-tests.md` |
+| W5 | The map, its list, the displays' panels | `w5-notes.md`, `w5-tests.md` |
+| W6 | The terminal grid and sample station (W6a); the station computer, its seven apps and the monitor's feed (W6b) | `w6a-notes.md`, `w6b-notes.md` and their tests files |
+| W7 | The pixel-art pack | `w7-notes.md`, `w7-tests.md` |
+| W8 | Each style's code loaded with it; the build's licence, notices and version; the CI job; `tools/measure.mjs`; `city/web/README.md`; a clean build from a fresh clone | `w8-notes.md` |
+
+Section 1's targets, measured on the built site after W8 with
+`city/web/tools/measure.mjs` on the same laptop (Apple M1, Chrome 158, 2,560 ×
+1,426 pixels drawn), each style started on its own:
+
+| Style | Download before the first frame, brotli (target 6 MB) | First frame, slowest of five cold loads (target 3 s) | fps, crowd 60 (target 55) |
+|---|---|---|---|
+| Voxel | 1.52 MB | 1.18 s | 59.8 |
+| Low-poly tropical | 1.81 MB | 1.20 s | 59.7 |
+| Cel-shaded anime | 2.88 MB | 1.36 s | 58.6 |
+| Neon noir | 3.20 MB | 1.33 s | 59.1 |
+| Solarpunk | 2.93 MB | 1.31 s | 60 |
+| Pixel art | 1.85 MB | 1.50 s | 60 |
+
+All three targets are met in every style; a static folder needs nothing from its host.
+
+Not done across the whole client, and what was not checked (phones above all),
+is listed in `w8-notes.md` and in `city/web/README.md`.

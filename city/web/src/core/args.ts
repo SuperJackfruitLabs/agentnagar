@@ -10,11 +10,10 @@
 // any of `--as`, `--look`, `--style`, `--camera`, `--fpv`, `--capture` or
 // `--viewer` was given, which in Godot skips the title.
 //
-// `capture` is not a browser option (the capture tool drives the page), and
-// the options of later phases are parsed but not yet acted on: `notSupported`
-// names them, so the page can say so rather than ignore them silently.
-// Since W4 the page acts on `as`, `look`, `dev`, `title`, `open-menu` and
-// `fps` (main.ts), and since W3 on `fpv`, `camera=fpv` and `fpv-in-2d`.
+// The page acts on every option but `capture`, which is not a browser
+// option (the capture tool drives the page): `notSupported` names it, and a
+// style this build does not draw, so the page can say so rather than ignore
+// them silently. `dev` shows the developer panel, which lists its own keys.
 
 export interface Options {
   style: string;
@@ -167,10 +166,9 @@ export function unknown(args: readonly string[]): string[] {
 }
 
 /**
- * What of `args` this phase of the web client parses but does not act on
- * yet, each as a line to show: `capture` is the capture tool's work in a
- * browser.
- * `capture` is the capture tool's work in a browser.
+ * What of `args` the web client parses but does not act on, each as a line
+ * to show: `capture` is the capture tool's work in a browser, and a style
+ * this build does not draw is not drawn.
  */
 export function notSupported(args: readonly string[], styles: readonly string[]): string[] {
   const out: string[] = [];
