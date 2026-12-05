@@ -16,9 +16,8 @@
 // and a person as one or two (core/merge.ts).
 //
 // Not carried over yet, each with the phase that brings it: first person,
-// the walls its eye
-// keeps clear of and the player's marker (W3); the station computer's live
-// feed and the view settled behind a chair (W6); clouds, boats, umbrellas,
+// the walls its eye keeps clear of and the player's marker (W3); clouds,
+// boats, umbrellas,
 // wet ground and lamp streaks, which the voxel style has none of (W2, with
 // the styles that have them); the far bodies and far trees of kits that
 // have them (W2).
@@ -39,6 +38,7 @@ import {
   LineSegments,
   Matrix4,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   OrthographicCamera,
   PlaneGeometry,
@@ -88,7 +88,7 @@ import * as Surfaces from "./surfaces";
 import { UiTheme } from "../core/ui/ui_theme";
 import { packFiles } from "./pack_files";
 import { DOOR_S, MAP_LETTERBOX, STICK_DRAG_PX_PER_S, StylePack, callDeferred, plainPicture } from "./style_pack";
-import type { MapPicture } from "./style_pack";
+import type { MapPicture, ScreenShown } from "./style_pack";
 
 export const WALL_HEIGHT = 2.4;
 export const LOW_WALL = 0.45;
@@ -170,6 +170,13 @@ export const TRAM_GLOW_SHARE = 0.35;
 export const SCREEN_LIFT_M = 0.003;
 /** How bright a screen in use shines. */
 export const SCREEN_GLOW_ENERGY = 0.6;
+/** The size of a workstation screen's live feed, in pixels. */
+export const SCREEN_FEED_SIZE = new Vec2(256, 160);
+/** How much brighter the feed is drawn at the top of the activity pulse. */
+export const SCREEN_PULSE_GAIN = 0.35;
+/** The station computer's backdrop: how far behind the chair the view settles, metres, and how steeply it looks down, degrees. */
+export const COMPUTER_DISTANCE = 2.6;
+export const COMPUTER_PITCH = -24.0;
 /** How many streaks fall at full rain. */
 export const RAIN_STREAKS = 6000;
 /**
@@ -347,6 +354,8 @@ export class Pack3D extends StylePack {
   private readonly screenFaces = new Map<string, Mesh>();
   private screenIdle: MeshStandardMaterial | null = null;
   private screenGlow: MeshStandardMaterial | null = null;
+  /** The one live feed's material, made when first shown. */
+  private screenLive: MeshBasicMaterial | null = null;
   /** Falling rain round the view, built when it first rains. */
   private rainNode: LineSegments | null = null;
   private rainClock = 0;
@@ -1297,15 +1306,48 @@ export class Pack3D extends StylePack {
     this.addScreen(id);
   }
 
-  protected override drawScreen(id: string, state: string): void {
+  protected override drawScreen(id: string, shown: ScreenShown): void {
     const face = this.screenFaces.get(id);
-    if (face !== undefined) {
-      face.visible = state !== "idle";
+    if (face === undefined) {
+      return;
+    }
+    face.visible = shown.state !== "idle";
+    if (shown.state === "live" && shown.feed !== null) {
+      if (this.screenLive === null) {
+        // The computer's own pixels, as they are: unlit and not tone
+        // mapped, so neither the sun nor the night changes them.
+        this.screenLive = new MeshBasicMaterial({ toneMapped: false });
+        this.screenLive.name = "screen_live";
+        this.screenLive.userData.special = true;
+      }
+      if (this.screenLive.map !== shown.feed) {
+        this.screenLive.map = shown.feed;
+        this.screenLive.needsUpdate = true;
+      }
+      const bright = 1.0 + SCREEN_PULSE_GAIN * shown.pulse;
+      this.screenLive.color.setRGB(bright, bright, bright);
+      face.material = this.screenLive;
+    } else {
+      face.material = this.screenGlow as MeshStandardMaterial;
     }
   }
 
+  override screenFeedSize(id: string): Vec2 {
+    return this.screenFaces.has(id) ? SCREEN_FEED_SIZE : new Vec2(0, 0);
+  }
+
+  /** Where the screen's face stands, over the ground, in metres (Godot reads its display's transform; the face sits on it). */
+  override screenPoint(id: string): Vec2 | null {
+    const face = this.screenFaces.get(id);
+    if (face === undefined) {
+      return null;
+    }
+    const at = face.getWorldPosition(new Vector3());
+    return new Vec2(at.x, at.z);
+  }
+
   /** The face lit over workstation `id`'s screen, or null. */
-  screenOverlay(id: string): Mesh | null {
+  override screenOverlay(id: string): Mesh | null {
     return this.screenFaces.get(id) ?? null;
   }
 
@@ -1616,6 +1658,34 @@ export class Pack3D extends StylePack {
     if (this.rig !== null) {
       this.rig.dragging = false;
     }
+  }
+
+  /**
+   * Overhead, the rig looks at the chair from close behind it, low, the way
+   * its sitter faces (the rig's yaw is the negated compass bearing: at 0 it
+   * looks north); in first person the eye turns (see StylePack).
+   */
+  override settleView(chairCm: Vec2, facing: number): unknown {
+    if (this.rig === null) {
+      return super.settleView(chairCm, facing);
+    }
+    const rig = this.rig;
+    const saved = { rig: [rig.position.clone(), rig.yaw, rig.pitch, rig.distance] as [Vector3, number, number, number] };
+    rig.pitch = COMPUTER_PITCH;
+    rig.flyTo(new Vector3(chairCm.x, 0, chairCm.y).divideScalar(100.0), COMPUTER_DISTANCE, -facing, 0.0);
+    this.refreshOpen();
+    return saved;
+  }
+
+  override restoreView(saved: unknown): void {
+    const was = (saved as { rig?: [Vector3, number, number, number] } | null)?.rig;
+    if (was === undefined || this.rig === null) {
+      super.restoreView(saved);
+      return;
+    }
+    this.rig.pitch = was[2];
+    this.rig.flyTo(was[0], was[3], was[1], 0.0);
+    this.refreshOpen();
   }
 
   /** Hands the look settings to the orbit rig (see StylePack.applyLook). */
@@ -2642,6 +2712,7 @@ export class Pack3D extends StylePack {
     this.screenFaces.clear();
     this.screenIdle = null;
     this.screenGlow = null;
+    this.screenLive = null;
     this.softChunks = [];
     this.people.clear();
     this.live.clear();

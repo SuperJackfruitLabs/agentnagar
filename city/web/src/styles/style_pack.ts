@@ -12,7 +12,7 @@
 // rather than stubbed, so nothing here pretends to do them.
 
 import { Group, Vector3 } from "three";
-import type { Camera, Object3D, WebGLRenderer } from "three";
+import type { Camera, Object3D, Texture, WebGLRenderer } from "three";
 import type { Assets } from "../core/assets";
 import { kinds as catalogueKinds } from "../core/catalogue";
 import * as CityGeometry from "../core/city_geometry";
@@ -32,6 +32,13 @@ import * as Surfaces from "./surfaces";
  * required()); style.json maps each to an asset or treatment, or lists it
  * under declared_placeholders.
  */
+/** What a workstation's screen shows (StylePack.screens). */
+export interface ScreenShown {
+  state: string;
+  feed: Texture | null;
+  pulse: number;
+}
+
 export const REQUIRED: Readonly<Record<string, readonly string[]>> = {
   occupants: ["GuildAgent", "CityRoleAgent", "PersonalAgent", "SimCitizen", "Human"],
   seats: ["desk", "workstation", "bench", "cafe-table", "reading-chair"],
@@ -186,11 +193,13 @@ export class StylePack extends Group {
   walls: CityGeometry.Wall[] = [];
 
   /**
-   * Every workstation drawn with a screen the in-world monitor lights: its
-   * seat's or placement's ID -> the state last shown, "idle" (the style's
-   * dark screen) or "in_use" (its glow).
+   * Every workstation drawn with a screen the in-world monitor lights
+   * (StationMonitor): its seat's or placement's ID -> {state, feed, pulse}
+   * as last shown. `state` is "idle" (the style's dark screen), "in_use"
+   * (its glow) or "live" (`feed`, a texture of the station computer); a
+   * `pulse` from 0 to 1 brightens it while the station's chat works.
    */
-  screens = new Map<string, string>();
+  screens = new Map<string, ScreenShown>();
 
   // ---- Vehicles and their riders ----
 
@@ -388,24 +397,47 @@ export class StylePack extends Group {
 
   /** Records the screen drawn for workstation `id`, idle, for the monitor. */
   addScreen(id: string): void {
-    this.screens.set(id, "idle");
+    this.screens.set(id, { state: "idle", feed: null, pulse: 0.0 });
   }
 
   /**
-   * Shows workstation `id`'s screen as `state` ("idle" or "in_use");
-   * nothing for a desk drawn without a screen, and nothing drawn again when
-   * nothing changed.
+   * Shows workstation `id`'s screen as `state`, with `feed` when live and
+   * `pulse`; nothing for a desk drawn without a screen, and nothing drawn
+   * again when nothing changed.
    */
-  showScreen(id: string, state: string): void {
-    if (!this.screens.has(id) || this.screens.get(id) === state) {
+  showScreen(id: string, state: string, feed: Texture | null = null, pulse = 0.0): void {
+    const was = this.screens.get(id);
+    if (was === undefined) {
       return;
     }
-    this.screens.set(id, state);
-    this.drawScreen(id, state);
+    const shown: ScreenShown = { state, feed: state === "live" ? feed : null, pulse };
+    if (shown.state === was.state && shown.feed === was.feed && shown.pulse === was.pulse) {
+      return;
+    }
+    this.screens.set(id, shown);
+    this.drawScreen(id, shown);
   }
 
   /** Draws what showScreen recorded for `id`; the pack's own. */
-  protected drawScreen(_id: string, _state: string): void {}
+  protected drawScreen(_id: string, _shown: ScreenShown): void {}
+
+  /**
+   * The size of the feed workstation `id`'s screen shows, in pixels; zero
+   * where it can show none (no screen, or a face the view never sees).
+   */
+  screenFeedSize(_id: string): Vec2 {
+    return new Vec2(0, 0);
+  }
+
+  /** Where workstation `id`'s screen stands on the ground, metres; null for a desk drawn with none. */
+  screenPoint(_id: string): Vec2 | null {
+    return null;
+  }
+
+  /** What the pack lights over workstation `id`'s screen, or null. */
+  screenOverlay(_id: string): Object3D | null {
+    return null;
+  }
 
   /**
    * The walkable grid the layout carries (see NavQuery.fromLayout), for
@@ -599,6 +631,21 @@ export class StylePack extends Group {
    * default.
    */
   flyTo(_groundCm: Vec2, _seconds: number, _keepView = false): void {}
+
+  /**
+   * Settles the view behind a chair at `chairCm`, whose sitter faces
+   * `facing` degrees clockwise from north: the backdrop of the station
+   * computer. Returns what `restoreView` needs to put the view back. In
+   * first person the eye turns to face the desk (the first-person eye
+   * comes with the player); a pack with no camera to move (the 2D styles)
+   * keeps its view and returns null.
+   */
+  settleView(_chairCm: Vec2, _facing: number): unknown {
+    return null;
+  }
+
+  /** Puts back the view `settleView` saved. */
+  restoreView(_saved: unknown): void {}
 
   /**
    * Lets go of a mouse drag of the view, as if its button had been

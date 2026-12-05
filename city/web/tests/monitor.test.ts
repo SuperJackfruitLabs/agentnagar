@@ -59,7 +59,7 @@ function expectScreensFollowTheSeats(main: Main): void {
   const pack = main.host.pack as StylePack;
   expect(pack.screens.size, "the district's ten workstations have screens").toBeGreaterThanOrEqual(10);
   const seated = seatedAt(main);
-  for (const [id, state] of pack.screens) {
+  for (const [id, { state }] of pack.screens) {
     expect(state, `${id}: ${seated.has(id) ? "occupied, in use" : "empty, idle"}`).toBe(seated.has(id) ? IN_USE : IDLE);
   }
 }
@@ -67,12 +67,12 @@ function expectScreensFollowTheSeats(main: Main): void {
 test("other desks show idle or in use", async () => {
   const main = await booted();
   const pack = main.host.pack as StylePack;
-  for (const [id, state] of pack.screens) {
+  for (const [id, { state }] of pack.screens) {
     expect(state, `${id}: idle before anyone arrives`).toBe(IDLE);
   }
   expect(untilTicks(main, () => seatedAt(main).has(NORTH_DESK), 300), `someone sits at ${NORTH_DESK}`).toBe(true);
   frames(main, 0.1);
-  expect(pack.screens.get(NORTH_DESK), "an occupied desk is in use").toBe(IN_USE);
+  expect(pack.screens.get(NORTH_DESK)?.state, "an occupied desk is in use").toBe(IN_USE);
   expectScreensFollowTheSeats(main);
   // Godot goes on to hold that no feed is made or rendered with no
   // computer open; this phase has no feed to make.
@@ -98,10 +98,10 @@ test("a desk someone walks to stays idle until they sit", async () => {
         }
         if (!seated.has(String(seat))) {
           walking.add(String(seat));
-          expect(pack.screens.get(String(seat)), `${seat}: ${v.id} walks to it, still idle`).toBe(IDLE);
+          expect(pack.screens.get(String(seat))?.state, `${seat}: ${v.id} walks to it, still idle`).toBe(IDLE);
         } else if (walking.has(String(seat))) {
           sat.add(String(seat));
-          expect(pack.screens.get(String(seat)), `${seat}: sat at, in use`).toBe(IN_USE);
+          expect(pack.screens.get(String(seat))?.state, `${seat}: sat at, in use`).toBe(IN_USE);
         }
       }
     }
