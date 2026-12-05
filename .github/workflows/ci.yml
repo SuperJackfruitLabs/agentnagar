@@ -1,10 +1,11 @@
-# Checks every pull request and every push to main. Three jobs run in
+# Checks every pull request and every push to main. Four jobs run in
 # parallel: Rust (fmt, clippy, tests, the wasm32 builds of the core and the
 # browser module, and the module's Node smoke test of its projection and
 # terminal cells), the fixtures
-# and style-kit tooling (Python and the glTF validator), and the Godot
+# and style-kit tooling (Python and the glTF validator), the Godot
 # client (headless import plus tests/run_all.gd against a freshly built
-# extension). All of it calls the repo's own scripts and test commands
+# extension), and the web client (city/web: its module, type-check, unit
+# tests, the site's build and its third-party notices). All of it calls the repo's own scripts and test commands
 # rather than hard-coding test names, so it keeps working as those grow
 # (for example, a new cargo test, a new generate.py --check, and new Godot
 # tests all get picked up without touching this file).
@@ -150,3 +151,53 @@ jobs:
         # is a real failure, not just a flaky headless run.
         run: "\"$GODOT\" --headless --path godot --script res://tests/run_all.gd"
         working-directory: city
+
+  web:
+    name: Web client (module, type-check, tests, build, notices)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: city -> target
+          key: ci-web
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: city/web/package-lock.json
+
+      - name: Build the browser module (city_web.wasm)
+        run: scripts/build-web.sh
+        working-directory: city
+
+      - name: npm ci
+        run: npm ci
+        working-directory: city/web
+
+      - name: Type-check
+        run: npm run typecheck
+        working-directory: city/web
+
+      - name: Unit tests
+        # Logs only from failing tests: the timing tests print their figures.
+        run: npm test -- --silent=passed-only
+        working-directory: city/web
+
+      - name: Build the site
+        run: npm run build
+        working-directory: city/web
+
+      - name: The web build's third-party notices are current
+        run: python3 city/scripts/third_party_notices.py --web --check

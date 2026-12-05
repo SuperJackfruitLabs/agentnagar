@@ -67,12 +67,6 @@ import { UiTheme } from "./core/ui/ui_theme";
 import { WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack, WALK_CM_S } from "./styles/style_pack";
-import { AnimeCelPack } from "./styles/anime_cel/pack";
-import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
-import { NeonNoirPack } from "./styles/neon_noir/pack";
-import { SolarpunkPack } from "./styles/solarpunk/pack";
-import { VoxelPack } from "./styles/voxel/pack";
-import { PixelArtPack } from "./styles/pixel_art/pack";
 
 const BUILD_HINT = "The city's world module is not built.\nRun: city/scripts/build-web.sh\nthen reload this page.";
 /** The sample panels the district's displays show, beside its manifest. */
@@ -278,12 +272,32 @@ export class Main {
     this.options = CityArgs.parse(args);
     this.startInterface();
     this.host.stylesUrl = CityPaths.stylesDir();
-    this.host.register("voxel", () => new VoxelPack());
-    this.host.register("pixel_art", () => new PixelArtPack());
-    this.host.register("lowpoly_tropical", () => new LowpolyTropicalPack());
-    this.host.register("anime_cel", () => new AnimeCelPack());
-    this.host.register("solarpunk", () => new SolarpunkPack());
-    this.host.register("neon_noir", () => new NeonNoirPack());
+    // Each pack's code is its own file of the build, loaded when the pack is
+    // first prepared: a page downloads only the style it shows.
+    this.host.registerLoader("voxel", async () => {
+      const { VoxelPack } = await import("./styles/voxel/pack");
+      return () => new VoxelPack();
+    });
+    this.host.registerLoader("pixel_art", async () => {
+      const { PixelArtPack } = await import("./styles/pixel_art/pack");
+      return () => new PixelArtPack();
+    });
+    this.host.registerLoader("lowpoly_tropical", async () => {
+      const { LowpolyTropicalPack } = await import("./styles/lowpoly_tropical/pack");
+      return () => new LowpolyTropicalPack();
+    });
+    this.host.registerLoader("anime_cel", async () => {
+      const { AnimeCelPack } = await import("./styles/anime_cel/pack");
+      return () => new AnimeCelPack();
+    });
+    this.host.registerLoader("solarpunk", async () => {
+      const { SolarpunkPack } = await import("./styles/solarpunk/pack");
+      return () => new SolarpunkPack();
+    });
+    this.host.registerLoader("neon_noir", async () => {
+      const { NeonNoirPack } = await import("./styles/neon_noir/pack");
+      return () => new NeonNoirPack();
+    });
 
     // Everything the page needs is asked for at once; the world loads while
     // the pack's pieces come down.

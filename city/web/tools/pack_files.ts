@@ -50,6 +50,17 @@ export const ROOTS: Record<string, string> = {
   sample_station: join(CITY, "godot", "sample_station"),
 };
 
+/**
+ * The licence texts the site carries in `licenses/`, where the About screen
+ * reads them (as a package stages them beside its executable): the
+ * project's licence and the web build's third-party notices, which
+ * city/scripts/third_party_notices.py --web writes.
+ */
+export const LICENCES: Record<string, string> = {
+  "LICENSE.txt": join(CITY, "..", "LICENSE"),
+  "THIRD-PARTY-NOTICES.txt": join(web, "THIRD-PARTY-NOTICES.txt"),
+};
+
 /** The file types the page may be served from those folders. */
 export const SERVED: Record<string, string> = {
   ".glb": "model/gltf-binary",
@@ -164,6 +175,9 @@ export function siteFiles(): [string, string][] {
     add("map", icon);
   }
   add("wasm", "city_web.wasm");
+  for (const [name, file] of Object.entries(LICENCES)) {
+    out.set(`licenses/${name}`, file);
+  }
   for (const name of [...RECORDING_FILES, ...recordingWorkspace()]) {
     add("sample_station", name);
   }
