@@ -29,7 +29,7 @@ import { Color as UiColor, UiTheme } from "../src/core/ui/ui_theme";
 import { Main } from "../src/main";
 import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
-import { PACKS_3D, assetsOf, bootedMainInPage, cityModule, districtFeed, districtManifest, sampleFiles, standInPage, styleJson } from "./suite";
+import { PACKS_3D, assetsOf, bootedMainInPage, cityModule, pixelPack, districtFeed, districtManifest, sampleFiles, standInPage, styleJson } from "./suite";
 
 // Each test here boots a client for every style it takes, one after
 // another: more time than a test is given by default, on a busy machine.
@@ -535,4 +535,15 @@ test("each style has its own bezel", () => {
         break;
     }
   }
+});
+
+test("pixel art's screen overlay is the glow it draws over each screen", async () => {
+  const { pack } = await pixelPack();
+  expect(pack.screens.size, "the district's workstations have screens").toBeGreaterThanOrEqual(10);
+  for (const id of pack.screens.keys()) {
+    const overlay = pack.screenOverlay(id);
+    expect(overlay, `${id}: an overlay`).not.toBe(null);
+    expect(overlay, `${id}: the glow drawn over it`).toBe(pack.screenFace(id));
+  }
+  expect(pack.screenOverlay("seat:none"), "none for a desk it does not draw").toBe(null);
 });

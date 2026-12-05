@@ -19,8 +19,8 @@
 // Left to later phases, each a stub below that says so: the displays' text
 // surfaces (W5: makeSurface, showSurface, labelLines; displayFace is ported,
 // as the workstation's screen needs it), the map's base picture (W5), the
-// monitor's live feed and the screen overlay (W6: screenOverlay), and the
-// player's marker (W3: makePlayerMarker).
+// player's marker (W3: makePlayerMarker). Pixel art shows no live feed: its
+// screen is a handful of pixels, and glows instead (monitor.ts).
 
 import { OrthographicCamera } from "three";
 import type { Camera, Object3D } from "three";
@@ -883,7 +883,7 @@ export class PixelArtPack extends StylePack {
     glow.color = colour(base.r + (1 - base.r) * t, base.g + (1 - base.g) * t, base.b + (1 - base.b) * t, base.a + (1 - base.a) * t);
   }
 
-  /** The screen glow drawn for workstation `id`, for tests; the overlay itself is W6's (screenOverlay). */
+  /** The screen glow drawn for workstation `id` (as screenOverlay gives it). */
   screenFace(id: string): Polygon2D | null {
     return this.screenFaces.get(id) ?? null;
   }
@@ -893,9 +893,9 @@ export class PixelArtPack extends StylePack {
     return face !== null ? face.at : null;
   }
 
-  /** W6 fills this: the station computer's overlay on a screen (pack.gd screen_overlay). */
-  override screenOverlay(_id: string): Node2D | null {
-    return null;
+  /** pack.gd screen_overlay: the glow drawn over workstation `id`'s screen, or null. */
+  override screenOverlay(id: string): Polygon2D | null {
+    return this.screenFaces.get(id) ?? null;
   }
 
   // ---- Poles, runs, paths and lamps ----
