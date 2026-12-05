@@ -364,7 +364,7 @@ export class SettingsScreen extends Screen {
     if (kind === "slider") {
       const amount = h("output", "amount");
       amount.dataset.name = "Amount";
-      amount.htmlFor.add(control.id);
+      amount.setAttribute("for", control.id);
       box.appendChild(amount);
       this.amounts.set(key, amount);
     }

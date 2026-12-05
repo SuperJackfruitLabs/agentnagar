@@ -2,33 +2,43 @@
 // Follows city/godot/tests/test_main.gd.
 //
 // Godot's tests boot main.gd and read its HUD, router, menus and developer
-// panel, none of which this phase has. What is ported is what those tests
-// check of the launch options (src/core/args.ts), of the driver, the model
-// and the host wired by hand the way main.ts wires them, and of how main.ts
-// lands a tick over several frames, asked of a Main made without a page
-// (no canvas, and a stand-in for the page the HUD writes to). The launch
-// options reach the page in its query string, so each boot is given one, as
-// `CityArgs.fromQuery` reads it. The tests that are not ported are noted
-// where they would stand, each with why.
+// panel. What those tests check of the launch options (src/core/args.ts),
+// of the driver, the model and the host wired by hand the way main.ts wires
+// them, and of how main.ts lands a tick over several frames, is asked of a
+// Main made without a page (no canvas, and a stand-in for the page the HUD
+// writes to). The launch options reach the page in its query string, so
+// each boot is given one, as `CityArgs.fromQuery` reads it. What reads the
+// HUD, the router, the menus and the developer panel boots main.ts in the
+// test's page instead (`bootedMainInPage`, on the voxel pack, where Godot
+// boots on its fake pack), and hands it input as the page does, through
+// `dispatch`, or straight to the router as Godot's tests do. The tests that
+// are not ported are noted where they would stand, each with why.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Group } from "three";
 import type { Object3D } from "three";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Options } from "../src/core/args";
 import { fromQuery, notSupported, parse, showsTitle, unknown } from "../src/core/args";
 import type { CityWorld } from "../src/core/city_world";
 import type { Dict } from "../src/core/gd";
 import { Vec2 } from "../src/core/gd";
+import type { InputEvent } from "../src/core/input_router";
+import { AXIS, InputMap, JOY, KEY } from "../src/core/input_router";
 import { Motion } from "../src/core/motion";
 import { NavQuery } from "../src/core/nav_query";
+import type { OrbitRig } from "../src/core/orbit_rig";
 import { SceneModel } from "../src/core/scene_model";
 import { StyleHost } from "../src/core/style_host";
+import { shown } from "../src/core/ui/screen";
+import { RebindScreen } from "../src/core/ui/screens/rebind";
+import { MemoryStore, Settings } from "../src/core/ui/settings";
 import { WorldDriver } from "../src/core/world_driver";
+import { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
 import { Main } from "../src/main";
-import { CITY, cityModule, districtFeed, districtLayout, districtManifest } from "./suite";
+import { CITY, STYLES, bootedMainInPage, cityModule, districtFeed, districtLayout, districtManifest } from "./suite";
 
 const FAKE = "fake_pack";
 const BROKEN = "broken_pack";
@@ -131,9 +141,43 @@ async function booted(query: string): Promise<Client> {
   return c;
 }
 
-// Not ported: test_error_screen_when_extension_missing. It reads the HUD's
-// error and its fixture notice, which are the page's. (That a driver with no
-// module does not start is driver.test.ts's.)
+/** main.ts booted in the test's page with launch options `args`, on the input map the project gives. */
+function inPage(args: string[], options: { store?: MemoryStore; forTool?: boolean; extraStyles?: string[] } = {}): Promise<Main> {
+  InputMap.reset();
+  RebindScreen.forgetDefaults();
+  return bootedMainInPage(args, options);
+}
+
+// Godot's extension is the page's world module: a page whose module cannot
+// be fetched shows the HUD's error with the command that builds it. The
+// page's files are given by a stand-in for `fetch` that serves the voxel
+// pack's style.json and fails the module, and main.ts boots as the page
+// does (`boot`).
+test("error screen when extension missing", async () => {
+  InputMap.reset();
+  RebindScreen.forgetDefaults();
+  document.body.replaceChildren();
+  const voxel = readFileSync(join(STYLES, "voxel", "style.json"), "utf8");
+  vi.stubGlobal("fetch", async (url: unknown) => {
+    const address = String(url);
+    if (address.endsWith(".wasm")) {
+      throw new TypeError("Failed to fetch");
+    }
+    return address.endsWith("/voxel/style.json") ? new Response(voxel) : new Response("", { status: 404 });
+  });
+  const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const main = new Main(null, document.body);
+    await main.boot([]);
+    const text = main.hud.errorLabel.textContent ?? "";
+    expect(main.hud.errorShown(), "error shown").toBe(true);
+    expect(text.includes("build-web.sh"), "with the build command").toBe(true);
+    expect(shown(main.hud.fixture), "the fixture notice still shown").toBe(true);
+  } finally {
+    quiet.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
 
 test("boots the district with the first style", async () => {
   const main = await booted("?crowd=0&style=fake_pack");
@@ -185,25 +229,116 @@ test("launch options open every building and choose the camera", () => {
   expect(parse([]).open_all, "closed by default").toBe(false);
   // The same, as the page is given them.
   expect(parse(fromQuery("?open-all&camera=street")), "?open-all&camera=street").toEqual(o);
-  // Not ported: that a client booted with --open-all has its host open every
-  // building (main.ts's own step, which needs the page) and its developer
-  // panel show it (there is no panel yet).
+  // The client booted with it: the next test.
+});
+
+// The booted half of the test above.
+test("launch options open every building and choose the camera, booted", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel", "--open-all"]);
+  expect(main.host.openAll, "the host opens every building").toBe(true);
+  expect(main.dev.openAll, "and the developer panel shows it").toBe(true);
 });
 
 test("no hud hides the controls but keeps the fixture banner", () => {
   expect(parse(["--no-hud"]).no_hud, "--no-hud").toBe(true);
   expect(parse(fromQuery("?no-hud")).no_hud, "?no-hud").toBe(true);
-  // Not ported: the clock, the hints and the fixture banner are the HUD's,
-  // on the page; the developer panel is not here yet.
+  // The client booted with it: the next test.
 });
 
-// Not ported, each for what it drives or reads:
-//   test_keys_and_pad_buttons_reach_the_client_through_the_router: the
-//     router and the pad (main.ts hears the page's own key events).
-//   test_the_pad_zooms_orbits_and_switches_styles: the pad, and a 2D style
-//     to switch to.
-//   test_the_status_line_names_the_style_shown_at_once: the developer
-//     panel's status line.
+// The booted half of the test above.
+test("no hud hides the controls but keeps the fixture banner, booted", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel", "--no-hud", "--dev"]);
+  expect(!shown(main.hud.clock) && !shown(main.hud.hints), "controls hidden").toBe(true);
+  expect(!main.dev.visible, "the developer panel and its status hidden").toBe(true);
+  expect(shown(main.hud.fixture), "the fixture banner always shows").toBe(true);
+});
+
+function key(code: number, pressed = true, physical = 0): InputEvent {
+  return { type: "key", keycode: code, physical, pressed, echo: false, shift: false };
+}
+
+function padButton(button: number, pressed = true): InputEvent {
+  return { type: "joy_button", device: 0, button, pressed };
+}
+
+/** Presses and releases through the client's own router. */
+function tap(main: Main, e: InputEvent): void {
+  main.router.handle({ ...e, pressed: true } as InputEvent);
+  main.router.handle({ ...e, pressed: false } as InputEvent);
+}
+
+/** Lets a style switch (asynchronous in a page) land. */
+async function settled(): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((done) => setTimeout(done, 0));
+  }
+}
+
+test("keys and pad buttons reach the client through the router", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel", "--dev"]);
+  tap(main, key(78));
+  expect(main.host.namesOn, "N shows name tags").toBe(true);
+  tap(main, padButton(JOY.X));
+  expect(!main.host.namesOn, "X on the pad hides them").toBe(true);
+  tap(main, key(88));
+  expect(main.host.openAll, "X opens every building").toBe(true);
+  tap(main, key(84));
+  expect(main.host.cameraPreset, "T picks the top-down camera").toBe("topdown");
+  tap(main, key(80));
+  expect(main.driver.paused, "P pauses").toBe(true);
+  const tick = (main.driver.world as CityWorld).tick();
+  tap(main, key(46));
+  expect((main.driver.world as CityWorld).tick(), ". steps one tick").toBe(tick + 1);
+  tap(main, padButton(JOY.UP));
+  expect(main.driver.speed, "D-pad up speeds up").toBe(2);
+});
+
+// Godot boots on lowpoly_tropical, the first style, and steps on to pixel
+// art, its 2D one. Here the first style is pixel art drawn by the voxel
+// pack (registered beside it for the switching), and the voxel pack after
+// it: the 3D view zooms and orbits. Not ported: that the next style is a 2D
+// one and that the right stick pans it, which needs a 2D pack drawn. A
+// style switch is asynchronous in a page (its files are fetched first).
+test("the pad zooms orbits and switches styles", async () => {
+  vi.stubGlobal("fetch", async () => new Response("", { status: 404 }));
+  try {
+    const main = await inPage(["--crowd=0", "--style=pixel_art", "--dev"], { extraStyles: ["pixel_art", "anime_cel"] });
+    const rig = (main.host.pack as Pack3D).rig as OrbitRig;
+    const distance = rig.distance;
+    main.router.handle({ type: "joy_motion", device: 0, axis: AXIS.TRIGGER_RIGHT, value: 1.0 });
+    expect(rig.distance < distance, "RT zooms in, as the wheel does").toBe(true);
+    const yaw = rig.yaw;
+    main.router.handle({ type: "joy_motion", device: 0, axis: AXIS.RIGHT_X, value: 1.0 });
+    main.process(0.5);
+    expect(Math.abs(rig.yaw - yaw) > 1e-6, "the right stick orbits").toBe(true);
+    main.router.handle({ type: "joy_motion", device: 0, axis: AXIS.RIGHT_X, value: 0.0 });
+    const styles = main.styles;
+    expect(main.host.packDir, "the first style").toBe(styles[0]);
+    tap(main, padButton(JOY.RB));
+    await settled();
+    expect(main.host.packDir, "RB: the next style").toBe(styles[1]);
+    tap(main, padButton(JOY.LB));
+    await settled();
+    tap(main, padButton(JOY.LB));
+    await settled();
+    expect(main.host.packDir, "LB twice: back round to the last").toBe(styles[styles.length - 1]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+// The styles beside the voxel pack are registered for it, drawn by it.
+test("the status line names the style shown at once", async () => {
+  const main = await inPage(["--crowd=0", "--as=none"], { extraStyles: ["pixel_art", "anime_cel", "neon_noir"] });
+  main.driver.stepOnce();
+  main.driver.pause();
+  for (const d of main.styles) {
+    main.activate(d);
+    const name = main.host.styleName(d);
+    const status = main.dev.status.textContent ?? "";
+    expect(status.includes(name), `after switching to ${name} the status says so: ${status}`).toBe(true);
+  }
+});
 
 /** A model that records the ticks it is given, in order. */
 class Recorder extends SceneModel {
@@ -334,12 +469,41 @@ test("ticks due together all reach the model", async () => {
   expect(rec.ticks, "each of the three ticks, in order").toEqual([start + 1, start + 2, start + 3]);
 });
 
-// Not ported:
-//   test_esc_opens_the_menu_and_holds_the_world_still and
-//   test_esc_through_the_window_opens_the_menu_and_esc_again_closes_it: the
-//     game menu and the screen stack.
-//   test_developer_shortcuts_are_off_by_default_and_on_with_dev and
-//   test_space_acts_and_never_pauses: the router and the developer panel.
+test("esc opens the menu and holds the world still", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel"]);
+  main.router.handle(key(KEY.ESCAPE, true, KEY.ESCAPE));
+  expect(main.stack.top() !== main.hud, "a menu is open").toBe(true);
+  expect(!main.router.worldEnabled, "the world takes no input").toBe(true);
+});
+
+test("developer shortcuts are off by default and on with dev", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel"]);
+  expect(!main.router.devShortcuts, "off").toBe(true);
+  expect(!main.dev.visible, "panel hidden").toBe(true);
+  const dev = await inPage(["--crowd=0", "--style=voxel", "--dev"]);
+  expect(dev.router.devShortcuts, "on with --dev").toBe(true);
+});
+
+test("space acts and never pauses", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel", "--dev"]);
+  main.router.handle(key(KEY.SPACE, true, KEY.SPACE));
+  expect(!main.driver.paused, "Space does not pause").toBe(true);
+});
+
+// Godot pushes the key into the window; the page's key goes through
+// main.ts's `dispatch`, as its listener hands it on.
+test("esc through the window opens the menu and esc again closes it", async () => {
+  const main = await inPage(["--crowd=0", "--style=voxel"]);
+  for (const pressed of [true, false]) {
+    main.dispatch(key(KEY.ESCAPE, pressed, KEY.ESCAPE));
+  }
+  expect(main.stack.screens.length, "one press opens the menu, and the same press does not close it").toBe(2);
+  for (const pressed of [true, false]) {
+    main.dispatch(key(KEY.ESCAPE, pressed, KEY.ESCAPE));
+  }
+  expect(main.stack.screens.length, "Esc again closes it").toBe(1);
+  expect(main.router.worldEnabled, "and the world takes input again").toBe(true);
+});
 
 test("dev title and play flags", () => {
   let o = parse([]);
@@ -357,8 +521,18 @@ test("open menu is neither a play nor a title argument", () => {
   expect([o.open_menu, o.play, o.title], "--open-menu alone").toEqual([true, false, false]);
 });
 
+// Godot's tool boot writes a throwaway settings file of its own; a page's
+// tool boot keeps a throwaway store in memory, never the player's.
+test("a tool boot ignores the player's saved settings", async () => {
+  // A leftover file with name tags on, as a player's own might be.
+  const store = new MemoryStore();
+  new Settings(store).setValue("interface", "names", true);
+  const main = await inPage(["--crowd=0", "--style=voxel"], { store, forTool: true });
+  expect(main.settings.store !== store, "a throwaway store, never the player's").toBe(true);
+  expect(!main.host.namesOn, "the defaults: name tags off").toBe(true);
+});
+
 // Not ported:
-//   test_a_tool_boot_ignores_the_players_saved_settings: the settings.
 //   test_every_tool_that_boots_the_client_boots_it_for_a_tool: Godot's own
 //     tools, which boot main.gd; the web client's drive a page.
 
