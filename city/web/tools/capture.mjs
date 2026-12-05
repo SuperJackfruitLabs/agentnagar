@@ -29,7 +29,14 @@
 //     --steps=FILE        then drive the page by the steps in FILE (JSON):
 //                         keys, synthetic controller buttons and sticks,
 //                         taps, clicks, waits and screenshots, each logged
-//                         with the interface's state after it (`steps`)
+//                         with the interface's state after it (`steps`);
+//                         a key held (`down`, then `up`) and the mouse
+//                         moved (`move`: [x, y], over `by` steps); a click
+//                         or tap on a ground point (`clickGround`,
+//                         `tapGround`: [x, z] in cm); a wait for a condition
+//                         (`until`: JS, `timeout`); a key pressed only
+//                         `when` (JS) holds; and `log` (JS) run after any
+//                         step
 //     --pad               give the page a synthetic standard controller
 //                         (navigator.getGamepads), which --steps presses
 //     --touch             emulate a touch screen (and a phone's metrics
@@ -237,12 +244,18 @@ const press = async (x, y, touch) => {
   }
 };
 let steps;
+// Where the last `move` step left the mouse.
+let mouseAt = [0, 0];
 const stepsFile = opt("steps", "");
 if (stepsFile !== "") {
   steps = [];
   for (const step of JSON.parse(readFileSync(String(stepsFile), "utf8"))) {
     const pressKey = step["key"];
-    if (pressKey) {
+    // `when` (JS): the key is pressed only if it holds in the page then.
+    const skip = pressKey && step.when ? !(await evaluate(String(step.when))) : false;
+    if (skip) {
+      step.skipped = true;
+    } else if (pressKey) {
       const k = keyOf(pressKey);
       const modifiers = step.shift ? 8 : 0;
       const text = k.key.length === 1 ? k.key : undefined;
@@ -260,6 +273,27 @@ if (stepsFile !== "") {
     } else if (step.tap || step.click) {
       const [x, y] = step.tap ?? step.click;
       await press(x, y, Boolean(step.tap));
+    } else if (step.tapGround || step.clickGround) {
+      // A click (or a tap) where a ground point (cm) is on screen now.
+      const [gx, gz] = step.tapGround ?? step.clickGround;
+      const at = JSON.parse((await evaluate(`JSON.stringify(window.city.host.pack.screenAt({ x: ${gx}, y: ${gz} }))`)) ?? "null");
+      if (at === null) {
+        steps.push({ ...step, missing: true });
+        continue;
+      }
+      step.at = [Math.round(at.x), Math.round(at.y)];
+      await press(at.x, at.y, Boolean(step.tapGround));
+    } else if (step.until) {
+      // Waits until `until` (JS) is true in the page, for at most `timeout` ms.
+      const end = Date.now() + Number(step.timeout ?? 30000);
+      step.met = false;
+      while (Date.now() < end) {
+        if (await evaluate(String(step.until))) {
+          step.met = true;
+          break;
+        }
+        await sleep(100);
+      }
     } else if (step.tapOn || step.clickOn) {
       const at = JSON.parse(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(step.tapOn || step.clickOn)}); if (!e) return "null"; e.scrollIntoView({ block: "center", inline: "center" }); const r = e.getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()`));
       if (at === null) {
@@ -285,11 +319,31 @@ if (stepsFile !== "") {
       if (at !== null) {
         await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at[0], y: at[1], deltaX: 0, deltaY: Number(step.deltaY ?? -100) });
       }
+    } else if (step.down || step.up) {
+      // A key held down (`down`) until a later step lets it go (`up`).
+      const held = keyOf(step.down ?? step.up);
+      const text = step.down && held.key.length === 1 ? held.key : undefined;
+      await send("Input.dispatchKeyEvent", { type: step.up ? "keyUp" : text ? "keyDown" : "rawKeyDown", key: held.key, code: held.code, windowsVirtualKeyCode: held.vk, nativeVirtualKeyCode: held.vk, text });
+    } else if (step.move) {
+      // The mouse moved to [x, y] in `by` even steps (default 1), from where
+      // the last move left it: the page hears each as a mouse motion.
+      const [x, y] = step.move;
+      const by = Math.max(1, Number(step.by ?? 1));
+      const from = mouseAt;
+      for (let n = 1; n <= by; n++) {
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from[0] + ((x - from[0]) * n) / by, y: from[1] + ((y - from[1]) * n) / by });
+        await sleep(Number(step.every ?? 16));
+      }
+      mouseAt = [x, y];
     }
     await sleep(step.wait ?? 250);
     if (step.shot) {
       const s = await send("Page.captureScreenshot", { format: "png" });
       writeFileSync(String(step.shot), Buffer.from(s.result.data, "base64"));
+    }
+    if (step.log) {
+      // What the page says of the player after the step, as `log` asks.
+      step.logged = await evaluate(String(step.log));
     }
     steps.push({ ...step, after: JSON.parse((await uiState()) ?? "null") });
   }

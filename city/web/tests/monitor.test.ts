@@ -408,7 +408,16 @@ test("the pulse appears only in the owners and the watchers views", async () => 
   }
   expect(main.mayWatch(deskTargetOf(main, NORTH_DESK)), "Kai sits at his desk").toBe(true);
   const screen = pack.screenPoint(NORTH_DESK) as Vec2;
-  main.player = { id: "person:you", as: "visitor", look: "0,0", observer: false, view: { id: "person:you", pos: { x: screen.x * 100, z: screen.y * 100 + 150 } }, aboard: false };
+  // A stand-in for a player walked there: present, a metre and a half behind
+  // the screen. The world holds no such occupant, so the stand-in is kept
+  // from reading its place out of the next projection.
+  main.player.id = "person:you";
+  main.player.present = true;
+  main.player.observe = (): void => {};
+  main.player.shown = new Vec2(screen.x * 100, screen.y * 100 + 150);
+  if (main.nav !== null) {
+    main.player.cell = main.nav.cellOf(main.player.shown);
+  }
   main.onWatchRequested(deskTargetOf(main, NORTH_DESK));
   expect(main.computerOpen() && main.computer?.watch === true, "watching").toBe(true);
   await Promise.resolve();

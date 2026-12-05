@@ -12,12 +12,13 @@
 // change's "Keep this display setting?" question, are not here: where a
 // Godot test steps one of those rows to ask how a kind of row behaves, the
 // port asks a row of the same kind that the page has, and says so. Godot's
-// renderer settings (shadow atlas, MSAA, SSR, SSAO) and the first-person
-// camera (W3) are not this build's, and are noted where they stand.
+// renderer settings (shadow atlas, MSAA, SSR, SSAO) are not this build's,
+// and are noted where they stand.
 
 import type { LineSegments } from "three";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { Vec2 } from "../src/core/gd";
+import { Vec2, isEqualApprox } from "../src/core/gd";
+import { FpvCamera } from "../src/core/fpv_camera";
 import type { InputEvent } from "../src/core/input_router";
 import { InputMap, JOY, KEY, isAction } from "../src/core/input_router";
 import type { OrbitRig } from "../src/core/orbit_rig";
@@ -340,7 +341,8 @@ test("calm rain is a quarter without streaks", async () => {
 });
 
 // The orbit rig's drag is its `press` and `drag`, as the page hands them
-// over. Not ported: the first-person camera's half (FpvCamera), W3's.
+// over; the first-person camera's `handle` takes the mouse motion's
+// relative pixels.
 // Godot's lowpoly_tropical is the voxel pack here.
 test("sensitivity and invert scale the mouse and stick look", async () => {
   const r = new Rig();
@@ -355,6 +357,13 @@ test("sensitivity and invert scale the mouse and stick look", async () => {
   r.invertY = true;
   r.drag(move);
   expect(Math.abs(r.pitch - pitch) < 1e-6, "inverted, it tilts back").toBe(true);
+  const eye = new FpvCamera();
+  eye.captured = true;
+  eye.lookScale = 2.0;
+  eye.invertY = true;
+  eye.handle(move);
+  expect(isEqualApprox(eye.yaw, -10 * FpvCamera.MOUSE_SENSITIVITY * 2.0), "first-person turn scaled").toBe(true);
+  expect(isEqualApprox(eye.pitch, 10 * FpvCamera.MOUSE_SENSITIVITY * 2.0), "and its pitch inverted").toBe(true);
   const main: Main = await bootedMainInPage(["--crowd=0", "--style=voxel"]);
   main.settings.setValue("controls", "mouse_sensitivity", 3.0);
   main.settings.setValue("controls", "stick_sensitivity", 0.5);

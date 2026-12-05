@@ -56,6 +56,12 @@ export class StyleHost extends Group {
    * player's prediction shows it rather than from its trail.
    */
   avatarId = "";
+  /** Whether the view is first person; kept across style switches that can show it. */
+  firstPerson = false;
+  /** The first-person view carried across a style switch. */
+  private fpvYaw = 0.0;
+  private fpvPitch = -8.0;
+  private fpvCaptured = false;
   /**
    * The player's Low graphics quality and calm mode, given to every pack
    * activated before it is built and shown (see StylePack).
@@ -244,7 +250,14 @@ export class StyleHost extends Group {
     }
     next.buildScenery(manifest.scenery ?? []);
     next.setSurfaces(this.surfaces);
+    // The avatar's pose is drawn by the client each frame: carry it over.
+    const avatarPose = this.pack !== null ? (this.pack.poses.get(this.avatarId) ?? null) : null;
     if (this.pack !== null) {
+      if (this.pack.fpv !== null) {
+        this.fpvYaw = this.pack.fpv.yaw;
+        this.fpvPitch = this.pack.fpv.pitch;
+        this.fpvCaptured = this.pack.fpv.captured;
+      }
       this.pack.teardown();
       this.remove(this.pack);
     }
@@ -269,7 +282,7 @@ export class StyleHost extends Group {
     }
     for (const c of model.current()) {
       const view: Dict = c.occupant;
-      pack.spawn(view, c.pose);
+      pack.spawn(view, view.id === this.avatarId && avatarPose !== null ? avatarPose : c.pose);
       this.rest.set(view.id, this.restPose(view, c.pose));
       if ((view.vehicle ?? null) !== null) {
         this.board(view);
@@ -293,6 +306,13 @@ export class StyleHost extends Group {
     this.cutaway = new CutawayRule();
     if (this.cameraPreset !== "") {
       pack.setCameraPreset(this.cameraPreset);
+    }
+    if (this.firstPerson) {
+      this.firstPerson = pack.setFpv(true, this.fpvYaw);
+      if (this.firstPerson && pack.fpv !== null) {
+        pack.fpv.look(0.0, this.fpvPitch - pack.fpv.pitch);
+        pack.fpv.captured = this.fpvCaptured;
+      }
     }
     return true;
   }
@@ -336,14 +356,25 @@ export class StyleHost extends Group {
     }
   }
 
+  /** First person on (facing `yawDeg`) or off; true while on. */
+  setFpv(on: boolean, yawDeg = 0.0): boolean {
+    this.firstPerson = this.pack !== null && this.pack.setFpv(on, yawDeg);
+    this.applyRoofs();
+    return this.firstPerson;
+  }
+
   setRoofsOn(on: boolean): void {
     this.roofsOn = on;
     this.applyRoofs();
   }
 
   /** Overhead, roofs lift unless C keeps them. */
+  /**
+   * Inside in first person the ceiling is overhead, so roofs stay; overhead
+   * they lift unless C keeps them.
+   */
   private applyRoofs(): void {
-    this.pack?.setKeepRoofs(this.roofsOn);
+    this.pack?.setKeepRoofs(this.roofsOn || this.firstPerson);
   }
 
   /** Opens and closes buildings by the cut-away rule; call once a frame. */
@@ -352,7 +383,9 @@ export class StyleHost extends Group {
     if (pack === null) {
       return;
     }
-    const want = this.cutaway.update(avatarRoom, selectedRoom, pack.cameraGroundPos(), this.openAll, this.facilities);
+    const eye = pack.fpv !== null ? new Vec2(pack.fpv.position.x, pack.fpv.position.z).mul(100.0) : pack.cameraGroundPos();
+    // In first person a building stays whole round you: roof and walls.
+    const want = this.firstPerson && !this.openAll ? new Set<string>() : this.cutaway.update(avatarRoom, selectedRoom, eye, this.openAll, this.facilities);
     for (const id of this.facilities.keys()) {
       const open = want.has(id);
       if (open !== pack.isOpen(id)) {
@@ -364,7 +397,7 @@ export class StyleHost extends Group {
   setAvatar(id: string): void {
     this.avatarId = id;
     if (this.pack !== null) {
-      this.pack.playerId = id;
+      this.pack.setPlayer(id);
     }
   }
 

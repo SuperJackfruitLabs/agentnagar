@@ -18,16 +18,17 @@
 //
 // Left to later phases, each a stub below that says so: the displays' text
 // surfaces (W5: makeSurface, showSurface, labelLines; displayFace is ported,
-// as the workstation's screen needs it), the map's base picture (W5), the
-// player's marker (W3: makePlayerMarker). Pixel art shows no live feed: its
-// screen is a handful of pixels, and glows instead (monitor.ts).
+// as the workstation's screen needs it) and the map's base picture (W5).
+// Pixel art shows no live feed: its screen is a handful of pixels, and
+// glows instead (monitor.ts).
 
 import { OrthographicCamera } from "three";
 import type { Camera, Object3D } from "three";
 import * as CityGeometry from "../../core/city_geometry";
 import type { Dict } from "../../core/gd";
-import { Rect2, Vec2, Xform2, clampf, degToRad, fposmod, hashString, hashVector2i, moveToward, posmod, radToDeg, roundi, smoothstep } from "../../core/gd";
+import { Rect2, Vec2, Xform2, clampf, colourHtml, degToRad, fposmod, hashString, hashVector2i, moveToward, posmod, radToDeg, roundi, smoothstep } from "../../core/gd";
 import { point } from "../../core/motion";
+import * as PlayerMarker from "../../core/player_marker";
 import type { SpriteSoftSet } from "../../core/soft_contacts";
 import { DOOR_S, STICK_DRAG_PX_PER_S, StylePack } from "../style_pack";
 import type { ScreenShown } from "../style_pack";
@@ -202,7 +203,7 @@ export class PixelArtPack extends StylePack {
 
   static iso = iso;
 
-  iso(xM: number, zM: number): Vec2 {
+  override iso(xM: number, zM: number): Vec2 {
     return iso(xM, zM);
   }
 
@@ -821,9 +822,38 @@ export class PixelArtPack extends StylePack {
   // W5 fills the district's plan for the map (pack.gd request_map and its
   // _map_* helpers); until then the base class answers with a plain picture.
 
-  /** W3 fills this: the lamp-yellow arrow over the local player's head (pack.gd make_player_marker). */
-  makePlayerMarker(): Node2D | null {
-    return null;
+  // ---- Player marker ----
+
+  /**
+   * A lamp-yellow arrow over the local player's head (the figures are 32 px
+   * to the top of the hair), outlined like the sprites; both colours are
+   * the palette's, the same by day and night.
+   */
+  override makePlayerMarker(): Node2D | null {
+    const shape = PlayerMarker.arrow(colourHtml("#ffd26e"), colourHtml("#181c30"), -35);
+    const root = new Node2D();
+    const edge = new Polygon2D();
+    edge.polygon = shape.edge;
+    edge.color = colour(shape.outline.r, shape.outline.g, shape.outline.b, 1);
+    root.addChild(edge);
+    const body = new Polygon2D();
+    body.polygon = shape.body;
+    body.color = colour(shape.fill.r, shape.fill.g, shape.fill.b, 1);
+    root.addChild(body);
+    return root;
+  }
+
+  /** The soft reticle in 2D: a small diamond outlined in lamp yellow (StylePack.make_reticle's 2D half). */
+  override makeReticle(): Node2D {
+    const n = new Polygon2D();
+    n.polygon = [new Vec2(0, -6), new Vec2(12, 0), new Vec2(0, 6), new Vec2(-12, 0)];
+    n.color = colour(1, 1, 1, 0.35);
+    const edge = new Line2D();
+    edge.points = [...n.polygon, n.polygon[0]];
+    edge.width = 1.0;
+    edge.defaultColor = colour(1, 0.82, 0.43, 1);
+    n.addChild(edge);
+    return n;
   }
 
   // ---- Workstation screens ----

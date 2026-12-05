@@ -14,7 +14,8 @@
 
 import { CanvasTexture, FrontSide, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, PlaneGeometry } from "three";
 import type { Dict } from "../core/gd";
-import { Vec2, degToRad, posmod, roundi } from "../core/gd";
+import { Vec2, posmod } from "../core/gd";
+import { Interact } from "../core/interact";
 import { point } from "../core/motion";
 
 /** Within this many metres of the player (or the camera, with no player) a surface draws its headlines. */
@@ -37,21 +38,6 @@ export interface Surface extends Dict {
   /** Cm above the ground. */
   height: number;
   size: { w: number; d: number };
-}
-
-/**
- * Where a point in a placement's own frame (cm) lies in the world, as the
- * core rotates it (city-core footprint::world_point): by `facing` with its
- * sine and cosine fixed to 2^16, rounding down. Interact.world_point, which
- * the player's port of interact.gd carries too.
- */
-export function worldPoint(at: Vec2, facing: number, local: Vec2): Vec2 {
-  const t = degToRad(posmod(facing, 360));
-  const s = roundi(Math.sin(t) * 65536.0);
-  const c = roundi(Math.cos(t) * 65536.0);
-  const lx = Math.trunc(local.x);
-  const lz = Math.trunc(local.y);
-  return new Vec2(Math.trunc(at.x) + Math.floor((lx * c - lz * s) / 65536), Math.trunc(at.y) + Math.floor((lx * s + lz * c) / 65536));
 }
 
 export const Surfaces = {
@@ -97,7 +83,7 @@ export function ofLayout(layout: Dict, kinds: Readonly<Record<string, Dict>>): S
           id: String(p.id),
           kind: String(kind.id),
           name: String(kind.name ?? kind.id),
-          pos: worldPoint(point(p.at), facing, point(a.at)),
+          pos: Interact.worldPoint(point(p.at), facing, point(a.at)),
           facing: posmod(facing + Math.trunc(Number(a.facing ?? 0)), 360),
           height: Math.trunc(Number(a.height ?? 0)),
           size: { w: Math.trunc(Number(size.w)), d: Math.trunc(Number(size.d)) },

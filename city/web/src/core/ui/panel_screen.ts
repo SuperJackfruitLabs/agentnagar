@@ -14,6 +14,7 @@
 import "./panel_screen.css";
 import type { Dict } from "../gd";
 import type { InputEvent } from "../input_router";
+import { Interact } from "../interact";
 import { AXIS, JOY, KEY, isPressed } from "../input_router";
 import * as Surfaces from "../../styles/surfaces";
 import { Screen, button, h } from "./screen";
@@ -34,36 +35,6 @@ export const NOTHING_TO_READ = "Nothing to read here yet";
 export interface Line {
   role: string;
   text: string;
-}
-
-/**
- * Each capability's verb, and where a kind names one its own way
- * (Interact.VERBS and KIND_VERBS, which the player's port of interact.gd
- * carries too).
- */
-const VERBS: Readonly<Record<string, string>> = { sit: "Sit", read: "Read", use: "Use", board: "Board", enter: "Go in", inspect: "Inspect", watch: "Look at screen" };
-const KIND_VERBS: Readonly<Record<string, Readonly<Record<string, string>>>> = { kiosk: { read: "Browse" }, workstation: { use: "Use computer" } };
-
-/** A kind's capability names in catalogue order, `inspect` moved last (Interact.capabilities_of). */
-export function capabilitiesOf(kind: Dict): string[] {
-  const out: string[] = [];
-  let inspect = false;
-  for (const c of kind.capabilities ?? []) {
-    if (c.name === "inspect") {
-      inspect = true;
-    } else {
-      out.push(String(c.name));
-    }
-  }
-  if (inspect) {
-    out.push("inspect");
-  }
-  return out;
-}
-
-/** Capability `capability`'s verb on a thing of kind `kind` (Interact.verb). */
-export function verb(kind: string, capability: string): string {
-  return KIND_VERBS[kind]?.[capability] ?? VERBS[capability] ?? capability.charAt(0).toUpperCase() + capability.slice(1);
 }
 
 export class PanelScreen extends Screen {
@@ -153,7 +124,7 @@ export class PanelScreen extends Screen {
       if (String(kind_.description ?? "") !== "") {
         out.push({ role: "description", text: String(kind_.description) });
       }
-      const verbs = capabilitiesOf(kind_).map((c) => verb(String(kind_.id ?? ""), c));
+      const verbs = Interact.capabilitiesOf(kind_).map((c) => Interact.verb(String(kind_.id ?? ""), c));
       if (verbs.length > 0) {
         out.push({ role: "verbs", text: "You can: " + verbs.join(", ") });
       }

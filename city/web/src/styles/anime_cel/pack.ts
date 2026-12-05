@@ -12,6 +12,7 @@
 // ring round the local player's feet) comes with the player, in a later
 // phase.
 
+import * as PlayerMarker from "../../core/player_marker";
 import type { Material, Mesh, Object3D } from "three";
 import type { Dict, Rgb } from "../../core/gd";
 import { colourHtml, hashString, idiv } from "../../core/gd";
@@ -196,5 +197,12 @@ export class AnimeCelPack extends Pack3D {
     // Wet streets read darker and a touch richer.
     this.env.adjustment_brightness = 1.0 - 0.12 * amount;
     this.env.adjustment_saturation = 1.12 + 0.1 * amount;
+  }
+
+  // ---- Player marker ----
+
+  /** A vermilion ring round the local player's feet. */
+  override makePlayerMarker(): Object3D | null {
+    return PlayerMarker.ring(colourHtml(String(this.style.palette?.vermilion ?? "#E4513B")), 0.45);
   }
 }

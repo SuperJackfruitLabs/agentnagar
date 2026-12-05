@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import type { Dict } from "../src/core/gd";
 import { Vec2 } from "../src/core/gd";
+import type { NavQuery } from "../src/core/nav_query";
 import type { InputEvent, KeyEvent } from "../src/core/input_router";
 import { InputRouter, JOY, KEY } from "../src/core/input_router";
 import { StationApp } from "../src/core/station/app";
@@ -287,8 +288,12 @@ test("look at screen opens watch mode only where allowed and closes by itself", 
   expect(main.computerOpen(), "no agent at the desk: refused").toBe(false);
   expect(main.hud.notices.at(-1)?.text === "You can't see this screen.", "with the notice").toBe(true);
   expect(main.mayWatch(deskTarget(main, "seat:w1")), "Kai sits at his desk").toBe(true);
-  // The watcher, standing behind the desk (the player's own view).
-  main.player = { id: "person:you", as: "visitor", look: "0,0", observer: false, view: { id: "person:you", pos: { x: -3050, z: -900 } }, aboard: false };
+  // The watcher, standing behind the desk (a stand-in for a player walked
+  // there: where the player is, and the cell watch mode holds them to).
+  main.player.id = "person:you";
+  main.player.present = true;
+  main.player.shown = new Vec2(-3050, -900);
+  main.player.cell = (main.nav as NavQuery).cellOf(main.player.shown);
   main.onWatchRequested(deskTarget(main, "seat:w1"));
   expect(main.computerOpen() && main.computer?.watch === true, "Look at screen: watch mode").toBe(true);
   expect(main.computer?.desk.target, "at Kai's desk").toBe("seat:w1");
@@ -302,7 +307,8 @@ test("look at screen opens watch mode only where allowed and closes by itself", 
   const kai = main.lastProjection;
   main.followWatch(kai);
   expect(main.computerOpen(), "still there, Kai still at it").toBe(true);
-  main.player.view = { id: "person:you", pos: { x: -3050, z: -700 } };
+  main.player.shown = new Vec2(-3050, -700);
+  main.player.cell = (main.nav as NavQuery).cellOf(main.player.shown);
   main.followWatch(kai);
   expect(main.computerOpen(), "moved away: watch mode closed").toBe(false);
 

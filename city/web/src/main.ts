@@ -4,38 +4,40 @@
 // (the title, the game menu, settings and rebinding, joining and the look,
 // About, the style picker), the developer panel, and the router that sends
 // keys, the mouse, controllers and touch to the top screen or to the world.
+// The player: its steering is predicted every frame and each tick's steps
+// go to the core just before the tick is stepped; a click walks it (Go);
+// the prompt says what A does (see InteractionController); it rides the
+// tram, sits, reads and uses things, and looks round in first person.
 //
 // One live district, simulated by the Rust world core in the page and drawn
 // by the style pack shown. Every feed is a fixture, and the fixture notice
 // says so on screen.
 //
 // The map opens over play, the game menu or the title, and the displays
-// show their panels in the world at three distances and in the overlay.
-//
-// Not here yet, each with the phase that brings it: walking, first person
-// and what the player does (W3: the player controller attaches at
-// `attachPlayer`, and the HUD's prompt and hints are ready for it; a read
-// the core confirms opens its overlay through `onReadBegan`). An option or
-// a key that asks for it says so on screen. The station computer opens on
-// the sample station, whose recording is fetched the first time a computer
-// opens.
+// show their panels in the world at three distances and in the overlay;
+// reading one opens its overlay once the core has the player reading. Using
+// a workstation opens the station computer on the sample station, whose
+// recording is fetched the first time a computer opens.
 
 import "./core/ui/ui.css";
-import { CustomToneMapping, PCFShadowMap, SRGBColorSpace, Scene, WebGLRenderer } from "three";
+import { CustomToneMapping, PCFShadowMap, SRGBColorSpace, Scene, Vector3, WebGLRenderer } from "three";
 import * as CityArgs from "./core/args";
 import { setCatalogue } from "./core/catalogue";
 import * as CityGeometry from "./core/city_geometry";
-import { kinds } from "./core/catalogue";
 import { CityModule, CityWorld } from "./core/city_world";
+import { FpvCamera } from "./core/fpv_camera";
 import type { Dict } from "./core/gd";
-import { Vec2 } from "./core/gd";
+import { Vec2, degToRad, fposmod, radToDeg } from "./core/gd";
 import type { InputEvent } from "./core/input_router";
 import { InputRouter, KEY, PadReader, fromKeyboard, fromMouseButton } from "./core/input_router";
+import { Interact } from "./core/interact";
+import { InteractionController } from "./core/interaction_controller";
 import { Motion } from "./core/motion";
 import { MapModel } from "./core/map/map_model";
 import { MapScreen } from "./core/map/map_screen";
 import { MapTheme } from "./core/map/map_theme";
 import { NavQuery } from "./core/nav_query";
+import { Player } from "./core/player";
 import * as CityPaths from "./core/paths";
 import { SceneModel } from "./core/scene_model";
 import { ComputerScreen } from "./core/station/computer_screen";
@@ -64,8 +66,7 @@ import { MemoryStore, Settings } from "./core/ui/settings";
 import { UiTheme } from "./core/ui/ui_theme";
 import { WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
-import { StylePack } from "./styles/style_pack";
-import * as Surfaces from "./styles/surfaces";
+import { StylePack, WALK_CM_S } from "./styles/style_pack";
 import { AnimeCelPack } from "./styles/anime_cel/pack";
 import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
 import { NeonNoirPack } from "./styles/neon_noir/pack";
@@ -83,28 +84,16 @@ const FLIGHT_S = 1.2;
 /** How long a spectator's view glides to a place the map's Go chose; calm mode cuts. */
 const MAP_FLIGHT_S = 0.6;
 /** What a later phase brings, said when it is asked for. */
-const FIRST_PERSON_LATER = "First person is not in this build yet.";
-/** What "Look at screen" says where the player may not watch. */
-const WATCH_REFUSED = "You can't see this screen.";
-
+export const FPV_2D_NOTE = "First-person view is available in the 3D styles.";
 /**
- * The player, as far as this phase needs one: who joined, how, and in what
- * look. The player controller (W3) takes over from here: it predicts and
- * steers the avatar, and feeds the HUD's prompt.
+ * How long a player stands still on the platform it stepped onto before
+ * the tram is offered there.
  */
-export interface PlayerSlot {
-  id: string;
-  as: string;
-  look: string;
-  observer: boolean;
-  /** The player's own view in the last projection ({} before it has one). */
-  view: Dict;
-  aboard: boolean;
-}
-
-function noPlayer(): PlayerSlot {
-  return { id: "", as: "", look: "0,0", observer: false, view: {}, aboard: false };
-}
+export const OFFER_AFTER_S = 5.0;
+/** The notice when the world steps the player off the rails, having stood in a tram's way five ticks. */
+export const STEPPED_ASIDE_NOTICE = "You stepped off the tracks for the tram";
+/** What "Look at screen" says where the player may not watch. */
+export const WATCH_REFUSED = "You can't see this screen.";
 
 export class Main {
   driver = new WorldDriver(null);
@@ -147,8 +136,17 @@ export class Main {
   ui: UiTheme;
   router = new InputRouter();
   readonly pads = new PadReader();
-  player: PlayerSlot = noPlayer();
+  player = new Player();
+  /** The walkable grid the player's prediction steps on. */
   nav: NavQuery | null = null;
+  /** What the player can act on, and how (see Interact); built from the layout. */
+  interact: Interact | null = null;
+  /**
+   * The interaction orchestration Interact's targets and verbs go through:
+   * what the player acts on now, the overlay, the read that follows a walk
+   * (see InteractionController). Wired in startWorld.
+   */
+  interaction = new InteractionController();
   trams = new TramTimes();
   manifest: Dict = {};
   options: CityArgs.Options = CityArgs.parse([]);
@@ -164,6 +162,29 @@ export class Main {
   menu: GameMenu | null = null;
   /** The title, while it shows. */
   title: TitleScreen | null = null;
+  /**
+   * Whether first person aboard has turned the eye to look out on the
+   * platform side yet (once a ride, and again each time first person is
+   * entered).
+   */
+  private seatFaced = false;
+  /**
+   * The platform room the player last stepped onto from a tram (joining, or
+   * getting off), where the tram is not offered until it has stood still
+   * there OFFER_AFTER_S seconds; "" once it has, or has left that room.
+   */
+  private steppedOnto = "";
+  /** Seconds the player has stood still on `steppedOnto`. */
+  private stoodS = 0.0;
+  /** Whether the player was on the ground as of the last projection. */
+  private onGround = false;
+  /** The last prompt given to the HUD, so it changes only when its text, button, "more" hint or device does. */
+  private promptShown = "";
+  /**
+   * The room the player was last told it was turned away from at the door,
+   * by the core or by its own prediction: each turning away is told once.
+   */
+  private turnedAwayTold = "";
   /** Whether a style's files are being fetched for a switch (one switch at a time). */
   private switching = false;
   /** The map while it is open, else null or closed. */
@@ -172,10 +193,6 @@ export class Main {
   lastProjection: Dict = {};
   /** Whether the main view draws no 3D (the map holds it off while it covers the window). */
   disable3d = false;
-  /** The overlay open now (Inspect or Read), else null or closed (InteractionController._panel). */
-  panel: PanelScreen | null = null;
-  /** The overlay opened for a reading the core confirmed: it closes when that reading ends (InteractionController._reading_panel). */
-  readingPanel: PanelScreen | null = null;
 
   // In play, a projection lands over frames (see WorldDriver.frame), one
   // stage a frame after it arrives: the model takes it, the scene takes the
@@ -374,8 +391,15 @@ export class Main {
     this.manifest = JSON.parse(world.layoutJson());
     this.nav = NavQuery.fromLayout(this.manifest);
     this.trams = TramTimes.fromLayout(this.manifest);
+    this.interact = Interact.fromLayout(this.manifest, StylePack.kinds(), this.nav);
+    this.interaction.setup(this.host, this.nav, this.interact, this.stack, this.driver, this.manifest, this.trams, () => this.tramPrompt(), (on) => this.captureMouse(on));
+    this.interaction.player = this.player;
+    this.interaction.use_began.connect((target, capability) => this.onUseBegan(target, capability));
+    this.interaction.use_ended.connect((target) => this.onUseEnded(target));
+    this.interaction.watch_requested.connect((target) => this.onWatchRequested(target));
+    this.interaction.watchGate = (target): boolean => this.mayWatch(target);
     // Every style draws the displays' panels on their surfaces.
-    this.host.surfaces = this.displays();
+    this.host.surfaces = this.interaction.displays();
     this.driver.setSpeed(options.speed);
     return true;
   }
@@ -432,6 +456,8 @@ export class Main {
     }
     if (title) {
       this.showTitle();
+    } else if (options.fpv) {
+      this.toggleFpv();
     }
     if (options.open_menu && !title) {
       this.openMenu();
@@ -556,13 +582,15 @@ export class Main {
     r.menu.connect(() => this.onMenu());
     r.map.connect(() => this.onMapIntent());
     r.dev_panel.connect(() => dev.toggle());
-    r.toggle_fpv.connect(() => this.hud.notify(FIRST_PERSON_LATER));
-    // Walking, acting and the look: the player controller's (W3).
-    r.walk_to.connect((at) => this.playerIntent("walk_to", at));
-    r.interact.connect(() => this.playerIntent("interact"));
-    r.interact_alt.connect(() => this.playerIntent("interact_alt"));
-    r.cancel.connect(() => this.playerIntent("cancel"));
-    r.cycle_look.connect(() => this.playerIntent("cycle_look"));
+    r.toggle_fpv.connect(() => this.toggleFpv());
+    r.walk_to.connect((at) => this.onWalkTo(at));
+    r.interact.connect(() => this.interactNow());
+    r.interact_alt.connect(() => this.nextVerb());
+    r.cancel.connect(() => this.cancel());
+    r.cycle_look.connect(() => {
+      this.player.cycleLook();
+      this.hud.setPlayer(this.player.status(), this.player.observer);
+    });
     dev.style_requested.connect((d) => void this.switchStyle(d));
     dev.viewer_requested.connect((v) => this.setViewer(v));
     dev.pause_toggled.connect((p) => (p ? this.driver.pause() : this.driver.resume()));
@@ -591,25 +619,45 @@ export class Main {
   }
 
   /**
-   * Esc / Start: opens the game menu over the play view. The same press
-   * does not reach the stack as a Back and close it again (dispatch stops
-   * at the router).
+   * Esc / Start: in first person with the mouse held, Esc frees the mouse
+   * and nothing else; otherwise it opens the game menu over the play view.
+   * Start frees the mouse and opens the menu on the one press: a player on
+   * a controller has no use for the mouse, and should not press twice. The
+   * same press does not reach the stack as a Back and close it again
+   * (dispatch stops at the router).
    */
   private onMenu(): void {
-    if (this.stack.top() === this.hud) {
+    const fromPad = this.router.lastSource.startsWith("joy:");
+    const fpv = this.host.pack?.fpv ?? null;
+    if (fpv !== null && fpv.captured) {
+      this.captureMouse(false);
+      if (fromPad && this.stack.top() === this.hud) {
+        this.openMenu();
+      }
+    } else if (this.stack.top() === this.hud) {
       this.openMenu();
     }
   }
 
-  /** A screen that shuts the world out takes the mouse too: a drag of the view held as it opens is let go. */
-  private onScreenChanged(_top: Screen | null): void {
+  /**
+   * A screen that shuts the world out takes the mouse too: a drag of the
+   * view held as it opens is let go. Back in play in first person, the
+   * mouse is held again, however play resumed.
+   */
+  private onScreenChanged(top: Screen | null): void {
     if (!this.router.worldEnabled && this.host.pack !== null) {
       this.host.pack.endDrag();
     }
+    if (top === this.hud && this.host.firstPerson) {
+      this.captureMouse(true);
+    }
   }
 
-  /** A camera preset is an overhead view. */
+  /** A camera preset is an overhead view: asking for one leaves first person. */
   private onCamera(preset: string): void {
+    if (this.host.firstPerson) {
+      this.leaveFpv();
+    }
     this.host.setCamera(preset);
   }
 
@@ -853,19 +901,26 @@ export class Main {
    * camera drifting behind it.
    */
   quitToTitle(): void {
+    if (this.host.firstPerson) {
+      this.leaveFpv();
+    }
     if (this.player.id !== "") {
       (this.driver.world as CityWorld).leave();
       this.departing = this.player.id;
     }
-    this.player = noPlayer();
+    this.player = new Player();
+    this.interaction.player = this.player;
+    this.onGround = false;
+    this.steppedOnto = "";
     this.joinWaiting = false;
     this.flyWaiting = false;
     this.host.setAvatar("");
+    this.host.pack?.setPlayer("");
     this.host.setSelected("");
     this.hud.statusText = "";
     this.hud.showCrosshair(false);
     this.hud.dismissNotices();
-    this.hud.setPrompt("", "");
+    this.setPrompt("");
     if (this.driver.viewer !== "public") {
       this.followView("public");
     }
@@ -917,55 +972,44 @@ export class Main {
     return CityGeometry.extent(this.manifest).center().mul(100.0);
   }
 
-  // ---- The player (W3 attaches here) ----
+  // ---- The player ----
 
   /**
    * Joins as the local player, who is then the viewer; false (with the
-   * reason shown) if the world refuses. The world is asked as Godot's
-   * Player.join asks it.
+   * reason shown) if the world refuses.
    */
   join(): boolean {
     const world = this.driver.world as CityWorld;
-    const as = this.options.as;
-    const look = this.options.look;
-    let r: Dict;
-    try {
-      r = JSON.parse(world.join(as, look));
-    } catch {
-      r = { error: { code: "bad-reply", message: "the bridge did not answer in JSON" } };
-    }
-    if (r.ok !== true) {
-      this.hud.showError(`Could not join as ${as}: ${JSON.stringify(r.error ?? r)}`);
+    const r = this.player.join(world, this.options.as, this.options.look);
+    if (this.player.id === "") {
+      this.hud.showError(`Could not join as ${this.options.as}: ${JSON.stringify(r.error ?? r)}`);
       return false;
     }
-    this.player = { id: String(r.id), as, look, observer: as === "observer", view: {}, aboard: false };
     this.host.setAvatar(this.player.id);
+    this.host.pack?.setPlayer(this.player.id);
+    if (!this.player.used.isConnected(this.onUsed)) {
+      this.player.used.connect(this.onUsed);
+    }
     // Anything a player before this one left untaken is not this one's.
     world.takePlayerEvents();
+    if (!this.driver.aboutToStep.includes(this.submitPlayerTick)) {
+      this.driver.aboutToStep.push(this.submitPlayerTick);
+    }
     if (this.host.pack === null) {
       this.setViewer(this.player.id);
     } else {
       this.followView(this.player.id);
     }
-    this.attachPlayer(this.player.id);
     return true;
   }
 
-  /**
-   * Where the player controller attaches (W3): with a player joined as
-   * `id`, it takes the router's steering, `playerIntent`'s acts, and the
-   * HUD's prompt (`hud.setPrompt`), as main.gd's Player and
-   * InteractionController do. Until it does, the avatar is drawn where the
-   * core has it (`showAvatar`).
-   */
-  attachPlayer(_id: string): void {}
+  /** The read a Use sent at the end of its walk waits for (InteractionController.onUsed). */
+  private readonly onUsed = (use: Dict): void => this.interaction.onUsed(use);
 
-  /**
-   * An act of the player's (walk to, act, more, stop, change look; the
-   * map's Go: `stop_using`, then `go_room` with the room to walk to): the
-   * player controller's, from W3.
-   */
-  playerIntent(_intent: string, _at: Vec2 | null = null, _room = ""): void {}
+  /** Each tick's steered steps go to the core just before it is stepped. */
+  private readonly submitPlayerTick = (): void => {
+    this.player.submitTick();
+  };
 
   /**
    * The desk a use or "Look at screen" target is (InteractionController's
@@ -973,18 +1017,7 @@ export class Main {
    * from the manifest ({} for a hot desk).
    */
   deskOf(target: Dict): Desk {
-    const id = String(target.target ?? "");
-    let binding: Dict = {};
-    if (target.type === "placement") {
-      for (const d of this.manifest.city?.districts ?? []) {
-        for (const p of d.placements ?? []) {
-          if (p.id === id && p.binding !== null && typeof p.binding === "object") {
-            binding = p.binding;
-          }
-        }
-      }
-    }
-    return { target: id, kind: String(target.kind ?? ""), binding };
+    return this.interaction.deskOf(target) as Desk;
   }
 
   /**
@@ -992,7 +1025,10 @@ export class Main {
    * InteractionController.offer_reopen for `target`): the player
    * controller's, from W3, which sends StopUsing through its own path.
    */
-  stopUsingAt(_target: string): void {}
+  stopUsingAt(target: string): void {
+    this.player.stopUsing();
+    this.interaction.offerReopen(target);
+  }
 
   /**
    * Watches `v`'s view in the style shown now, without rebuilding it: the
@@ -1006,77 +1042,40 @@ export class Main {
     this.driver.setViewer(v);
   }
 
-  /** `who`'s own view in projection `p` (Player.own_view), or {} once it has left. */
+  /** `who`'s own view in projection `p` (Player.ownView), or {} once it has left. */
   static ownView(p: Dict, who: string): Dict {
-    const all: Dict[] = [...(p.in_transit ?? [])];
-    for (const room of p.rooms ?? []) {
-      all.push(...(room.occupants ?? []), ...(room.waiting ?? []));
-    }
-    all.push(...(p.aboard ?? []));
-    return all.find((v) => v.id === who) ?? {};
+    return Player.ownView(p, who);
   }
 
   /**
-   * What the player is doing, for the game menu's header (Player.status,
-   * as far as the core's own view tells it: walking is the controller's).
+   * Moves the prediction on a frame, steering by the router in screen
+   * terms, and draws the avatar where it shows.
    */
-  static playerStatus(view: Dict, aboard: boolean): string {
-    if (Object.keys(view).length === 0) {
-      return "joining";
+  private showAvatar(delta: number): void {
+    const pack = this.host.pack;
+    const player = this.player;
+    player.speed = this.driver.paused ? 0.0 : this.driver.speed;
+    let steer = new Vec2();
+    if (pack !== null && !this.router.steering.isZero()) {
+      steer = this.host.firstPerson ? this.fpvSteer(this.router.steering) : pack.groundDirection(this.router.steering);
     }
-    if (aboard) {
-      return "aboard";
+    const trail = this.motion.has(player.id) ? this.motion.sample(player.id, this.shownTime()) : null;
+    const at = player.predict(delta, steer, this.nav as NavQuery, trail !== null ? trail.pos : null);
+    this.noticeTurnedAway();
+    const dir = player.following && trail !== null ? trail.dir : player.heading;
+    // It walks while it is shown moving: along the replayed trail when
+    // following, else while the prediction steps.
+    const walking = player.following ? this.motion.pace(player.id) > 0.0 : player.walking;
+    const stride = player.following ? this.motion.pace(player.id) * player.speed : WALK_CM_S * player.speed;
+    const rest: string = this.model.occupants.get(player.id)?.pose ?? "standing";
+    this.host.placeAvatar(at, dir, walking ? "walking" : rest === "walking" ? "standing" : rest, stride);
+    if (walking && pack !== null && !this.host.firstPerson) {
+      pack.keepInView(at, delta);
     }
-    if (view.waiting_for !== null && view.waiting_for !== undefined) {
-      return "waiting for the tram";
+    this.hud.setPlayer(player.status(), player.observer);
+    if (this.host.firstPerson) {
+      pack?.fpvFollow(at);
     }
-    if (view.queue !== null && view.queue !== undefined) {
-      return `queued at ${Math.trunc(Number(view.queue.position))}`;
-    }
-    const using = view.using;
-    if ((view.seat !== null && view.seat !== undefined) || (using?.capability === "sit")) {
-      return "sitting";
-    }
-    if (using?.capability === "read") {
-      return "reading";
-    }
-    return view.pos !== null && view.pos !== undefined && view.dest !== null && view.dest !== undefined ? "walking" : "standing";
-  }
-
-  /** The player's own view from projection `p`, and the HUD's status from it. */
-  private observePlayer(p: Dict): void {
-    if (this.player.id === "") {
-      return;
-    }
-    let own = p;
-    if (p.viewer?.id !== this.player.id) {
-      try {
-        own = JSON.parse((this.driver.world as CityWorld).projectJson(this.player.id));
-      } catch {
-        own = {};
-      }
-    }
-    this.player.view = Main.ownView(own, this.player.id);
-    this.player.aboard = (own.aboard ?? []).some((v: Dict) => v.id === this.player.id);
-    this.hud.setPlayer(Main.playerStatus(this.player.view, this.player.aboard), this.player.observer);
-    this.followWatch(own);
-    const present = this.player.view.pos !== null && this.player.view.pos !== undefined && !this.player.aboard;
-    if (this.flyWaiting && present) {
-      this.flyWaiting = false;
-      this.flyDown(Motion.point(this.player.view.pos));
-    }
-  }
-
-  /** The avatar drawn where the core's replayed trail has it (until the controller predicts it: W3). */
-  private showAvatar(): void {
-    const id = this.player.id;
-    if (id === "" || !this.motion.has(id)) {
-      return;
-    }
-    const trail = this.motion.sample(id, this.shownTime());
-    const walking = this.motion.pace(id) > 0.0;
-    const rest: string = this.model.occupants.get(id)?.pose ?? "standing";
-    this.host.placeAvatar(trail.pos, trail.dir, walking ? "walking" : rest === "walking" ? "standing" : rest, this.motion.pace(id) * this.driver.speed);
   }
 
   // ---- The map ----
@@ -1090,6 +1089,9 @@ export class Main {
   openMap(placeId = ""): void {
     if (this.host.pack === null || Object.keys(this.manifest).length === 0 || this.mapOpen()) {
       return;
+    }
+    if (this.host.firstPerson) {
+      this.captureMouse(false);
     }
     const map = new MapScreen();
     this.map = map;
@@ -1120,31 +1122,46 @@ export class Main {
     }
   }
 
-  /**
-   * "You are here", in metres: the player where they show, else the viewer
-   * followed, else no one. (The player is shown where the core's trail has
-   * them until the player controller predicts them: W3.)
-   */
+  /** "You are here", in metres: the player where they show, else the viewer followed, else no one (main.gd's `_you`). */
   you(): Vec2 | null {
-    const v = this.player.id !== "" ? this.player.id : this.driver.viewer;
+    if (this.player.present) {
+      return this.player.shown.div(100.0);
+    }
+    if (this.player.aboard) {
+      const place = this.riderPlace();
+      if (place !== null) {
+        return place.pos.div(100.0);
+      }
+    }
+    const v = this.driver.viewer;
     if (v !== "" && v !== "public" && this.motion.has(v)) {
       return this.motion.sample(v, this.shownTime()).pos.div(100.0);
     }
     return null;
   }
 
-  /** Which way "you" face: the way the player or the viewer followed goes, or at rest the way they face; zero for no one. */
+  /**
+   * Which way "you" face: the way the player walks, or at rest the way they
+   * face; the viewer followed's direction of travel; zero for no one
+   * (main.gd's `_you_facing`).
+   */
   youFacing(): Vec2 {
-    const v = this.player.id !== "" ? this.player.id : this.driver.viewer;
-    if (v === "" || v === "public" || !this.motion.has(v)) {
-      return new Vec2(0, 0);
+    if (this.player.aboard) {
+      return this.riderPlace()?.dir ?? new Vec2(0, 0);
     }
-    const dir = this.motion.sample(v, this.shownTime()).dir;
-    if (!dir.isZero() || this.player.id === "") {
-      return dir;
+    if (this.player.present) {
+      const heading = this.player.heading;
+      if (!heading.isZero()) {
+        return heading;
+      }
+      const facing = degToRad(Number(this.player.view.facing ?? 0));
+      return new Vec2(Math.sin(facing), -Math.cos(facing));
     }
-    const facing = Number(this.player.view.facing ?? 0) * (Math.PI / 180);
-    return new Vec2(Math.sin(facing), -Math.cos(facing));
+    const v = this.driver.viewer;
+    if (v !== "" && v !== "public" && this.motion.has(v)) {
+      return this.motion.sample(v, this.shownTime()).dir;
+    }
+    return new Vec2(0, 0);
   }
 
   /**
@@ -1173,6 +1190,9 @@ export class Main {
       return;
     }
     if (this.player.id === "") {
+      if (this.host.firstPerson) {
+        this.leaveFpv();
+      }
       this.host.pack?.flyTo(centreCm, seconds, true);
       return;
     }
@@ -1184,10 +1204,22 @@ export class Main {
       this.hud.notify("Get off the tram first: A at the next stop.");
       return;
     }
-    if (this.player.view.seat !== null && this.player.view.seat !== undefined) {
-      this.playerIntent("stop_using");
+    if (this.player.present && (this.player.view.seat ?? null) !== null) {
+      this.player.stopUsing();
     }
-    this.playerIntent("go_room", null, this.goRoom(place.rooms));
+    const r = this.player.goRoom(this.goRoom(place.rooms));
+    if ("error" in r || r.ok === false) {
+      this.hud.notify("Can't go there: " + Main.reason(r.error));
+    }
+  }
+
+  /** A refusal's reason, in words. */
+  static reason(error: unknown): string {
+    if (error !== null && typeof error === "object") {
+      const e = error as Dict;
+      return String(e.message ?? e.code ?? "refused");
+    }
+    return error !== null && error !== undefined ? String(error) : "refused";
   }
 
   /**
@@ -1207,88 +1239,21 @@ export class Main {
 
   /** Where the displays' level of detail is measured from: the player where it shows, else the camera's point on the ground (null for none). */
   surfaceFocus(): Vec2 | null {
-    const id = this.player.id;
-    if (id !== "" && !this.player.aboard && this.motion.has(id)) {
-      return this.motion.sample(id, this.shownTime()).pos;
+    if (this.player.present) {
+      return this.player.shown;
     }
     return this.host.pack !== null ? this.host.pack.cameraGroundPos() : null;
   }
 
   /** A display chosen on the map's List tab: its overlay, read, over the map. */
   readFromMap(id: string): void {
-    const placement = CityGeometry.placements(this.manifest).find((p) => p.id === id);
-    this.openPanel({ type: "placement", target: id, kind: placement?.kind ?? "" }, true);
-  }
-
-  /**
-   * The core has the player reading `target` ({type, target, kind}, as
-   * Interact gives a target): its overlay opens, read. The player
-   * controller calls this once the core confirms the read it asked for
-   * (InteractionController._follow_reading), and `onReadEnded` once the
-   * player reads it no longer.
-   */
-  onReadBegan(target: Dict): PanelScreen {
-    this.readingPanel = this.openPanel(target, true);
-    return this.readingPanel;
-  }
-
-  /** The player reads no longer (stepped away, stopped, or moved): the overlay of that reading closes. */
-  onReadEnded(): void {
-    if (this.readingPanel !== null && this.stack.screens.includes(this.readingPanel)) {
-      this.stack.remove(this.readingPanel);
-    }
-    this.readingPanel = null;
-  }
-
-  /** Opens the overlay on `target`, read or inspected: its kind, and the panel its placement shows when it is bound to one (InteractionController._open_panel). */
-  openPanel(target: Dict, reading = false): PanelScreen {
-    const id = String(target.target);
-    const screen = new PanelScreen();
-    this.stack.push(screen);
-    const panel = target.type === "placement" ? this.panelOf(id) : {};
-    screen.open(id, panel, kinds()[String(target.kind)] ?? {}, reading, this.sourceOf(id));
-    this.panel = screen;
-    return screen;
-  }
-
-  /** Whether the overlay `openPanel` opened is still on the stack. */
-  panelOpen(): boolean {
-    return this.panel !== null && this.stack.screens.includes(this.panel);
-  }
-
-  /** The panel placement `id` shows (see city-contracts Panel), or {} when it is bound to none (InteractionController.panel_of). */
-  panelOf(id: string): Dict {
-    const world = this.driver.world;
-    if (world === null) {
-      return {};
-    }
-    try {
-      const shown = JSON.parse(world.panelJson(id));
-      return shown !== null && typeof shown === "object" && !Array.isArray(shown) && !("error" in shown) ? shown : {};
-    } catch {
-      return {};
-    }
-  }
-
-  /** Where placement `id`'s content comes from (its binding's source), or "" for one bound to none (InteractionController.source_of). */
-  sourceOf(id: string): string {
-    for (const d of this.manifest.city?.districts ?? []) {
-      for (const p of d.placements ?? []) {
-        if (p.id === id && p.binding !== null && typeof p.binding === "object") {
-          return String(p.binding.source ?? "");
-        }
+    let kind = "";
+    for (const t of this.interact?.things ?? []) {
+      if (t.target === id) {
+        kind = t.kind;
       }
     }
-    return "";
-  }
-
-  /** The displays, each with the panel it shows (InteractionController.displays). */
-  displays(): Dict[] {
-    const out: Dict[] = Surfaces.ofLayout(this.manifest, StylePack.kinds());
-    for (const s of out) {
-      s.panel = this.panelOf(s.id);
-    }
-    return out;
+    this.interaction.openPanel({ type: "placement", target: id, kind }, true);
   }
 
   // ---- The projection's path ----
@@ -1358,7 +1323,39 @@ export class Main {
   private observe(p: Dict): void {
     this.trams.observe(p);
     this.monitor.occupy(Main.occupiedDesks(p));
-    this.observePlayer(p);
+    const player = this.player;
+    if (player.id !== "" && this.nav !== null) {
+      // The player always reads its own view, whoever is watching.
+      let own = p;
+      if (p.viewer?.id !== player.id) {
+        try {
+          own = JSON.parse((this.driver.world as CityWorld).projectJson(player.id));
+        } catch {
+          own = {};
+        }
+      }
+      player.observe(own, this.nav);
+      if (this.interact !== null) {
+        this.interact.taken = player.takenAnchors();
+      }
+      if (!player.aboard) {
+        this.seatFaced = false;
+      }
+      if (player.present && !this.onGround) {
+        // Just stepped onto the ground: from a tram, or joining.
+        this.steppedOnto = this.nav.roomAt(player.cell);
+        this.stoodS = 0.0;
+      }
+      this.onGround = player.present;
+      this.hud.setPlayer(player.status(), player.observer);
+      this.takePlayerEvents();
+      this.interaction.followReading();
+      this.followWatch(own);
+      if (this.flyWaiting && player.present) {
+        this.flyWaiting = false;
+        this.flyDown(Motion.point(player.view.pos));
+      }
+    }
     this.showStatus(Math.trunc(Number(p.tick ?? 0)));
   }
 
@@ -1369,6 +1366,7 @@ export class Main {
   }
 
   activate(dir: string): void {
+    const wasFirstPerson = this.host.firstPerson;
     if (this.host.activate(dir, this.manifest, this.model, this.motion, this.driver.tickTime)) {
       const pack = this.host.pack;
       this.monitor.setPack(pack);
@@ -1386,6 +1384,10 @@ export class Main {
       this.drift();
       this.resize();
       this.showStatus(this.driver.world?.tick() ?? 0);
+      if (wasFirstPerson && !this.host.firstPerson) {
+        this.leaveFpv();
+        this.hud.notify(FPV_2D_NOTE, "Switch to low-poly", () => this.toLowpolyFirstPerson());
+      }
     } else {
       this.hud.showError("That style could not be shown: " + this.host.lastError);
     }
@@ -1506,11 +1508,23 @@ export class Main {
     if (this.host.pack !== null && (this.router.looking.x !== 0 || this.router.looking.y !== 0)) {
       this.host.pack.orbit(this.router.looking, delta);
     }
-    this.showAvatar();
-    // Everyone is placed for the frame: plants part round them.
+    // Buildings open as the avatar steps in, before the core admits it.
+    let avatarRoom: string | null = null;
+    if (this.player.present && this.nav !== null) {
+      this.showAvatar(delta);
+      const room = this.nav.roomAt(this.player.cell);
+      avatarRoom = room !== "" ? room : null;
+      this.settleOnPlatform(room, delta);
+    } else if (this.player.aboard) {
+      this.ride(delta);
+    }
+    // Everyone is placed for the frame, the player too: plants part round them.
     this.host.sway(delta);
-    this.host.updateCutaway(null, this.roomOf(this.host.pack?.selected ?? ""));
-    this.host.updateSurfaces(this.surfaceFocus(), this.panelOpen() ? (this.panel as PanelScreen).target : "", "");
+    this.host.updateCutaway(avatarRoom, this.roomOf(this.host.pack?.selected ?? ""));
+    // What the player acts on now (see InteractionController.frame),
+    // computed once here: the prompt and the surface in focus both read it.
+    this.updatePrompt(delta);
+    this.host.updateSurfaces(this.surfaceFocus(), this.interaction.panelOpen() ? (this.interaction.panel as PanelScreen).target : "", this.interaction.surfaceTarget());
     this.host.pack?.process(delta);
     // The world keeps running behind the game menu: its header keeps up.
     if (this.menu !== null && this.stack.screens.includes(this.menu)) {
@@ -1528,6 +1542,575 @@ export class Main {
   /** The room occupant `id` is in, or null. */
   private roomOf(id: string): string | null {
     return id === "" ? null : (this.model.occupants.get(id)?.room ?? null);
+  }
+
+  /**
+   * Every frame: what A does now (see InteractionController.frame, which
+   * this calls) on the prompt, the overhead reticle on the target it acts
+   * on, and in first person the name tag of whoever the crosshair rests
+   * on. Callers off the per-frame path may leave `delta` out.
+   */
+  updatePrompt(delta = 0.0): void {
+    const pack = this.host.pack;
+    if (pack === null) {
+      return;
+    }
+    this.interaction.frame(delta, { player: this.player });
+    const now = this.interaction.prompt;
+    const target: Dict = now.target ?? {};
+    let marked: Vec2 | null = null;
+    if (!this.host.firstPerson && (target.type === "placement" || target.type === "seat") && !("using" in target)) {
+      marked = target.pos;
+    }
+    pack.showReticle(marked);
+    this.setPrompt(now.text, now.action ?? "", now.more ?? false);
+    if (this.host.firstPerson) {
+      const seen: Dict = now.seen ?? {};
+      this.lookAt(seen.type === "person" ? String(seen.target) : "");
+    }
+  }
+
+  /**
+   * What the act button does now, on the HUD; not with `no-hud`. With no
+   * `action` the prompt only says what is happening; `more` shows the hint
+   * that E or Y cycles the target's other verbs.
+   */
+  setPrompt(text: string, action = "interact", more = false): void {
+    if (this.options.no_hud) {
+      return;
+    }
+    const shown = `${text}|${action}|${more}|${this.glyphs.device}`;
+    if (shown === this.promptShown) {
+      return;
+    }
+    this.promptShown = shown;
+    this.hud.setPrompt(action, text, more);
+  }
+
+  /**
+   * Keeps the tram from being offered on the platform the player stepped
+   * onto (`steppedOnto`) until it has stood still there OFFER_AFTER_S
+   * seconds; leaving that room ends the wait at once.
+   */
+  private settleOnPlatform(room: string, delta: number): void {
+    if (this.steppedOnto === "") {
+      return;
+    }
+    if (room !== this.steppedOnto) {
+      this.steppedOnto = "";
+    } else if (this.player.walking || this.player.following) {
+      this.stoodS = 0.0;
+    } else {
+      this.stoodS += delta;
+      if (this.stoodS >= OFFER_AFTER_S) {
+        this.steppedOnto = "";
+      }
+    }
+  }
+
+  // ---- The tram ----
+
+  /**
+   * Whether the player is waiting to ride in: its join queued at a portal
+   * (the core shows no one there), or the last visit still leaving.
+   */
+  private joining(): boolean {
+    return this.joinWaiting || (this.player.id !== "" && Object.keys(this.player.view).length === 0 && !this.player.aboard);
+  }
+
+  /**
+   * While the player waits to ride in, what the HUD says: "Your tram
+   * reaches the Square in N s", N by the timetable; "" when players do not
+   * arrive by tram.
+   */
+  joinPrompt(): string {
+    const at = this.trams.platform(this.arrivalPlatform());
+    if (at === null) {
+      return "";
+    }
+    const n = this.trams.secondsToRideIn(at.line, at.stop, this.driver.tickTime);
+    const name = this.trams.stopName(at.line, at.stop);
+    return n >= 0 ? `Your tram reaches the ${name} in ${n} s` : `Your tram is on its way to the ${name}`;
+  }
+
+  /**
+   * What the tram means for the act button now (tram spec section 5):
+   * {text, act}, where `act` is what A does ("board" or "alight"), or ""
+   * when the prompt only says what is happening; {} when the player is
+   * nowhere near a tram.
+   */
+  tramPrompt(): Dict {
+    const player = this.player;
+    if (this.joining()) {
+      const text = this.joinPrompt();
+      return text === "" ? {} : { text, act: "" };
+    }
+    if (player.id === "") {
+      return {};
+    }
+    if (player.aboard) {
+      const v = this.trams.vehicle(String(player.view.vehicle ?? ""));
+      if (v.doors_open === true) {
+        return { text: "Get off here", act: "alight" };
+      }
+      const next = this.trams.nextStop(v);
+      return Object.keys(next).length === 0 ? {} : { text: "Next: " + String(next.name ?? ""), act: "" };
+    }
+    if (!player.present || (player.view.seat ?? null) !== null) {
+      return {};
+    }
+    const nav = this.nav as NavQuery;
+    if (player.waiting) {
+      const wait: Dict = player.view.waiting_for;
+      const stop = String(wait.stop ?? "");
+      const n = this.trams.secondsUntil(this.trams.lineOfStop(stop), stop, wait.direction === "west" ? 1 : 0, this.driver.tickTime);
+      return { text: n >= 0 ? `Waiting — tram in ${n} s` : "Waiting for the tram", act: "" };
+    }
+    const room = nav.roomAt(player.cell);
+    const at = this.trams.platform(room);
+    if (at === null || room === this.steppedOnto) {
+      return {};
+    }
+    if (!this.trams.runsOn(at.line, at.stop, at.direction)) {
+      const other = 1 - at.direction;
+      if (this.trams.runsOn(at.line, at.stop, other)) {
+        return { text: `Trams ${TramTimes.DIRECTIONS[other]} leave from the other platform`, act: "" };
+      }
+      return {};
+    }
+    if (Object.keys(this.trams.standingOpen(at.line, at.stop, at.direction)).length > 0) {
+      return { text: "Board", act: "board" };
+    }
+    return { text: "Wait for the tram", act: "board" };
+  }
+
+  /**
+   * Where the player rides now: {pos (cm, over the ground), dir (the way
+   * its tram runs), heading (degrees clockwise from north), vehicle (the
+   * tram's view)}, the tram eased along its track as it is drawn; null
+   * when not aboard a tram seen.
+   */
+  private riderPlace(): { pos: Vec2; dir: Vec2; heading: number; vehicle: Dict } | null {
+    const vehicleId = String(this.player.view.vehicle ?? "");
+    const v = this.trams.vehicle(vehicleId);
+    if (!this.player.aboard || Object.keys(v).length === 0) {
+      return null;
+    }
+    let front = Motion.point(v.pos ?? {});
+    let dir = new Vec2();
+    if (this.motion.has(vehicleId)) {
+      const sample = this.motion.sample(vehicleId, this.shownTime());
+      front = sample.pos;
+      dir = sample.dir;
+    }
+    if (dir.isZero()) {
+      const h = degToRad(Number(v.heading ?? 90));
+      dir = new Vec2(Math.sin(h), -Math.cos(h));
+    }
+    const spec: Dict = this.trams.lines.get(v.line)?.vehicle ?? {};
+    const local = CityGeometry.slotLocal(spec, this.player.view.slot ?? null);
+    const left = new Vec2(dir.y, -dir.x);
+    return { pos: front.add(dir.mul(local.x)).add(left.mul(local.y)), dir, heading: fposmod(radToDeg(Math.atan2(dir.x, -dir.y)), 360.0), vehicle: v };
+  }
+
+  /** Where the player rides over the ground now (cm), or zero when not aboard. */
+  riderGround(): Vec2 {
+    return this.riderPlace()?.pos ?? new Vec2();
+  }
+
+  /**
+   * Aboard a tram, a frame: overhead the view keeps the tram in sight; in
+   * first person the eye sits at the player's seat, turning with the tram,
+   * and on first sitting looks out on the platform side. Nothing walks:
+   * steering is not the rider's.
+   */
+  private ride(delta: number): void {
+    const pack = this.host.pack;
+    if (pack === null) {
+      return;
+    }
+    const place = this.riderPlace();
+    if (place === null) {
+      return;
+    }
+    if (!this.host.firstPerson) {
+      pack.keepInView(place.pos, delta);
+      return;
+    }
+    pack.fpvSeat(this.seatEye(place), place.heading);
+    if (!this.seatFaced) {
+      this.seatFaced = true;
+      const v = place.vehicle;
+      const stop = this.trams.nextStop(v);
+      const direction = v.direction === "west" ? 1 : 0;
+      const side = this.trams.platformSide(String(v.line ?? ""), String(stop.id ?? ""), direction, place.pos, place.dir);
+      const out = new Vec2(place.dir.y, -place.dir.x).mul(side);
+      const fpv = pack.fpv as FpvCamera;
+      fpv.look(FpvCamera.yawAlong(out) - fpv.yaw, -fpv.pitch);
+    }
+  }
+
+  /**
+   * The first-person eye aboard (metres): over the player's drawn body in
+   * its slot, at a seated or a standing eye height as it is posed; over its
+   * ground place where the body is not drawn in 3D.
+   */
+  private seatEye(place: { pos: Vec2 }): Vector3 {
+    const pack = this.host.pack as StylePack;
+    const body = pack.nodes.get(this.player.id);
+    if (body !== undefined && body.parent !== null) {
+      const sitting = pack.poses.get(this.player.id) === "sitting";
+      const at = body.getWorldPosition(new Vector3());
+      return at.add(new Vector3(0, sitting ? FpvCamera.SEATED_EYE : FpvCamera.EYE_HEIGHT, 0));
+    }
+    const at = place.pos.div(100.0);
+    return new Vector3(at.x, FpvCamera.EYE_HEIGHT, at.y);
+  }
+
+  /** The player's own events since the last projection: notices for the tram's. */
+  private takePlayerEvents(): void {
+    const world = this.driver.world;
+    if (world === null) {
+      return;
+    }
+    let events: unknown;
+    try {
+      events = JSON.parse(world.takePlayerEvents());
+    } catch {
+      events = null;
+    }
+    if (Array.isArray(events) && events.length > 0) {
+      this.noticeEvents(events);
+    }
+  }
+
+  /**
+   * Notices for the player's own events: a full tram leaving it behind, being
+   * stepped off the rails for a tram it stood in the way of, and each
+   * refusal of a Board or an Alight (or a Use boarding); a Use refused
+   * because the anchor is taken, reserved or out of reach, or a room seat's
+   * Go refused so with a Use waiting on it; and for full rooms, a steered
+   * step refused at a full room's door, a Go queued for one, and a Go let
+   * into the next room of the overflow chain. Other refusals are the
+   * prediction's to correct.
+   */
+  noticeEvents(events: readonly unknown[]): void {
+    const player = this.player;
+    for (const e of events) {
+      const kind: Dict = e !== null && typeof e === "object" ? ((e as Dict).kind ?? {}) : {};
+      switch (kind.type) {
+        case "LeftBehind": {
+          const stop = String(kind.stop ?? "");
+          // The way the player waits: its own wait, else its platform's.
+          const wait = player.view.waiting_for;
+          let direction = this.nav !== null ? (this.trams.platform(this.nav.roomAt(player.cell))?.direction ?? 0) : 0;
+          if (wait !== null && typeof wait === "object" && (wait.direction ?? null) !== null) {
+            direction = wait.direction === "west" ? 1 : 0;
+          }
+          const n = this.trams.secondsUntil(this.trams.lineOfStop(stop), stop, direction, this.driver.tickTime);
+          this.hud.notify(n >= 0 ? `The tram is full — next one in ${n} s` : "The tram is full — wait for the next one");
+          break;
+        }
+        case "SteppedAside":
+          this.hud.notify(STEPPED_ASIDE_NOTICE);
+          break;
+        case "Waitlisted": {
+          const room = this.roomName(String(kind.room ?? ""));
+          if (Math.trunc(Number(kind.position ?? 1)) === 1) {
+            this.hud.notify(`You're next in line for the ${room}.`);
+          } else {
+            this.hud.notify(`You're in line for the ${room}.`);
+          }
+          break;
+        }
+        case "Overflowed":
+          this.hud.notify(`The ${this.roomName(String(kind.from ?? ""))} is full; you've been let into the ${this.roomName(String(kind.to ?? ""))}.`);
+          break;
+        case "Rejected": {
+          const reason = kind.reason;
+          const command = String(kind.command ?? "");
+          if (command === "Use") {
+            // A read refused never opens its overlay.
+            this.interaction.clearAwaitedRead();
+          }
+          // A use waiting on a refused walk will not happen. A room seat is
+          // reached by Go {Seat} first, so the loser of a race for it hears
+          // here why its sit never came.
+          let seatLost = "";
+          if (command === "Go") {
+            if (player.useWaiting() && (String(reason) === "SeatTaken" || String(reason) === "NotYourSeat")) {
+              seatLost = String(reason) === "SeatTaken" ? "AnchorTaken" : "NotYourSeat";
+            }
+            player.forgetUse();
+          }
+          if (seatLost !== "") {
+            this.hud.notify(Main.useNotice(seatLost));
+          } else if (command === "Board" || command === "Alight" || (command === "Use" && player.lastUse === "board")) {
+            this.hud.notify(Main.tramNotice(String(kind.reason ?? "")));
+          } else if (reason !== null && typeof reason === "object" && "RoomFull" in reason) {
+            this.turnedAwayTold = String(reason.RoomFull?.room ?? "");
+            this.hud.notify(Main.roomFullNotice(this.roomName(this.turnedAwayTold)));
+          } else if (command === "Use" && Main.useNotice(String(reason)) !== "") {
+            // Sent from short of an anchor someone holds: the core checks
+            // where the player stands first, but the reason is the one
+            // holding it.
+            const why = player.lastUseHeld && String(reason) === "NotAtAnchor" ? "AnchorTaken" : String(reason);
+            this.hud.notify(Main.useNotice(why));
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  }
+
+  /** The notice for a Use the core refused, by its reason; "" for a refusal the player need not read. */
+  static useNotice(reason: string): string {
+    switch (reason) {
+      case "AnchorTaken":
+        return "Someone is already there.";
+      case "NotYourSeat":
+        return "That seat is reserved for someone else.";
+      case "NotAtAnchor":
+        return "Step up to it to use it.";
+      default:
+        return "";
+    }
+  }
+
+  /**
+   * Tells the player when its steering is turned away at a full room's door.
+   * The prediction refuses that step as the core would, so no refusal comes
+   * back from the core to raise the notice.
+   */
+  private noticeTurnedAway(): void {
+    if (this.player.turnedAway === this.turnedAwayTold) {
+      return;
+    }
+    this.turnedAwayTold = this.player.turnedAway;
+    if (this.turnedAwayTold !== "") {
+      this.hud.notify(Main.roomFullNotice(this.roomName(this.turnedAwayTold)));
+    }
+  }
+
+  /** The notice for a steered step refused at the door of `room` (its name). */
+  static roomFullNotice(room: string): string {
+    return `The ${room} is full — choose Go in to queue.`;
+  }
+
+  /** A room's name as the layout gives it, or its ID when the layout has no such room. */
+  roomName(id: string): string {
+    for (const d of this.manifest.city?.districts ?? []) {
+      for (const f of d.facilities ?? []) {
+        for (const r of f.rooms ?? []) {
+          if (String(r.id ?? "") === id) {
+            return String(r.name ?? id);
+          }
+        }
+      }
+    }
+    return id;
+  }
+
+  /** The notice for a Board or an Alight the core refused, by its reason. */
+  static tramNotice(reason: string): string {
+    switch (reason) {
+      case "NotOnPlatform":
+        return "Stand on a tram platform to wait for the tram.";
+      case "VehicleFull":
+        return "This tram is full — wait here for the next one.";
+      case "NotYourDirection":
+        return "No tram runs on from this platform — cross to the other one.";
+      case "NotStanding":
+        return "The doors are shut — get off at the next stop.";
+      case "NotAboard":
+        return "You are not on a tram.";
+      default:
+        return "The tram could not do that.";
+    }
+  }
+
+  // ---- First-person view ----
+
+  /** F / View: into first person in a 3D style (a note in 2D), or out. */
+  toggleFpv(): void {
+    if (this.host.firstPerson) {
+      this.leaveFpv();
+      return;
+    }
+    const player = this.player;
+    if (!player.present && !player.aboard) {
+      this.hud.notify("Join as a player to walk in first person (launch with --as=registered).");
+      return;
+    }
+    const pack = this.host.pack;
+    if (pack === null || !pack.supportsFpv()) {
+      // Per the fpv-in-2d setting: offer the nearest 3D style, or stay.
+      if (this.options.fpv_in_2d === "stay") {
+        this.hud.notify(FPV_2D_NOTE);
+      } else {
+        this.hud.notify(FPV_2D_NOTE, "Switch to low-poly", () => this.toLowpolyFirstPerson());
+      }
+      return;
+    }
+    const h = player.heading;
+    if (this.host.setFpv(true, !h.isZero() ? radToDeg(Math.atan2(-h.x, -h.y)) : 0.0)) {
+      this.resize();
+      this.hud.dismissNotices();
+      this.hud.showCrosshair(true);
+      pack.fpvFollow(player.shown);
+      this.captureMouse(true);
+    }
+  }
+
+  leaveFpv(): void {
+    this.seatFaced = false;
+    this.captureMouse(false);
+    if (this.host.pack !== null) {
+      this.lookAt("");
+    }
+    this.host.setFpv(false);
+    this.hud.showCrosshair(false);
+  }
+
+  private toLowpolyFirstPerson(): void {
+    for (const d of this.styles) {
+      if (d === "lowpoly_tropical") {
+        void this.switchStyle(d).then(() => this.toggleFpv());
+        return;
+      }
+    }
+  }
+
+  /**
+   * Holds the mouse for looking round (or lets it go): the first-person
+   * eye turns with it while held. In a page the pointer is locked to the
+   * canvas, which the browser grants only on a press or a click; refused,
+   * the eye still turns with the mouse as it moves.
+   */
+  captureMouse(on: boolean): void {
+    const fpv = this.host.pack?.fpv ?? null;
+    if (fpv !== null) {
+      fpv.captured = on;
+    }
+    const canvas = this.canvas;
+    if (canvas === null || typeof document === "undefined") {
+      return;
+    }
+    if (on && document.pointerLockElement !== canvas) {
+      try {
+        const asked = canvas.requestPointerLock() as unknown;
+        if (asked instanceof Promise) {
+          asked.catch(() => {});
+        }
+      } catch {
+        // Refused: no press or click to grant it.
+      }
+    } else if (!on && document.pointerLockElement === canvas) {
+      document.exitPointerLock();
+    }
+  }
+
+  /**
+   * Mouse motion by `relative` pixels: looking round is the world's, and
+   * stops with the rest of it while a screen has the input (main.gd's
+   * _input).
+   */
+  private mouseMoved(relative: Vec2): void {
+    if (!this.router.worldEnabled) {
+      return;
+    }
+    this.host.pack?.fpv?.handle(relative);
+  }
+
+  /** A screen steer (x right, y down) as a ground direction in first person: up the screen walks where the eye faces, whatever its pitch. */
+  fpvSteer(screenDir: Vec2): Vec2 {
+    const ahead = (this.host.pack?.fpv as FpvCamera).forward();
+    const right = new Vec2(-ahead.y, ahead.x);
+    return right.mul(screenDir.x).sub(ahead.mul(screenDir.y)).normalized();
+  }
+
+  /** Shows the name tag of whoever the first-person view rests on. */
+  private lookAt(id: string): void {
+    const pack = this.host.pack as StylePack;
+    if (pack.hovered === id) {
+      return;
+    }
+    const was = pack.hovered;
+    pack.hovered = id;
+    pack.refreshLabel(was);
+    pack.refreshLabel(id);
+  }
+
+  /**
+   * A / Space, in every view, does what the prompt says (see
+   * InteractionController.choice): aboard, step off at a stop; on a
+   * platform, wait for the tram or board it; otherwise the verb shown for
+   * what the player uses or faces (main.gd's _interact).
+   */
+  interactNow(): void {
+    // Waiting, A does nothing (the prompt asks for nothing): acting on the
+    // crosshair would walk the player off the platform and end the wait.
+    if (this.player.waiting) {
+      return;
+    }
+    const now = this.interaction.choice();
+    if (now.tram?.act === "alight") {
+      this.player.alight();
+    } else if ("target" in now) {
+      this.interaction.act(now.target, Math.trunc(now.verb ?? 0));
+    }
+  }
+
+  /** E / Y: the prompt shows the target's next verb. */
+  nextVerb(): void {
+    if (this.interact !== null && "verb" in this.interaction.choice()) {
+      this.interact.cycle();
+    }
+  }
+
+  /** Backspace / B: stops a walk, and in first person frees the mouse too. */
+  cancel(): void {
+    const fpv = this.host.pack?.fpv ?? null;
+    if (fpv !== null && fpv.captured) {
+      this.captureMouse(false);
+    }
+    this.player.cancel();
+  }
+
+  /**
+   * A click (or a tap) on someone selects them; on a placement or seat
+   * that offers more than Inspect it acts with that target's first verb, so
+   * a free seat is sat on and a noticeboard read; elsewhere on the ground,
+   * and on something that offers only Inspect, it walks the player there
+   * (Go, not predicted).
+   */
+  onWalkTo(screenPos: Vec2): void {
+    const pack = this.host.pack;
+    if (pack === null) {
+      return;
+    }
+    if (this.host.firstPerson) {
+      // In first person a click takes the mouse back; A / Space acts.
+      this.captureMouse(true);
+      return;
+    }
+    const who = pack.pick(screenPos);
+    this.host.setSelected(who);
+    if (who !== "" || !this.player.present) {
+      return;
+    }
+    const ground = pack.groundAt(screenPos);
+    if (ground === null) {
+      return;
+    }
+    const tapped = this.interaction.tapTarget(ground);
+    if (Object.keys(tapped).length > 0 && Interact.usable(tapped)) {
+      this.interaction.act(tapped, 0);
+    } else {
+      this.player.goPoint(ground);
+    }
   }
 
   // ---- The station computer ----
@@ -1605,7 +2188,7 @@ export class Main {
       return;
     }
     this.openComputer(target, true);
-    this.watching = { at: JSON.stringify(this.player.view.pos ?? null), desk: desk.target, occupant: String(Main.occupantAt(this.lastProjection, desk.target).id ?? "") };
+    this.watching = { at: JSON.stringify(this.player.cell), desk: desk.target, occupant: String(Main.occupantAt(this.lastProjection, desk.target).id ?? "") };
   }
 
   /**
@@ -1631,8 +2214,7 @@ export class Main {
       return;
     }
     const occupant = String(Main.occupantAt(own, this.watching.desk).id ?? "");
-    const present = this.player.view.pos !== null && this.player.view.pos !== undefined && !this.player.aboard;
-    if (!present || JSON.stringify(this.player.view.pos ?? null) !== this.watching.at || occupant !== this.watching.occupant) {
+    if (!this.player.present || JSON.stringify(this.player.cell) !== this.watching.at || occupant !== this.watching.occupant) {
       this.stack.remove(this.computer);
     }
   }
@@ -1717,8 +2299,7 @@ export class Main {
     if (this.monitor.pack !== this.host.pack) {
       this.monitor.setPack(this.host.pack);
     }
-    const pos = this.player.view.pos;
-    this.monitor.viewerAt = pos !== null && pos !== undefined && !this.player.aboard ? Motion.point(pos).mul(0.01) : null;
+    this.monitor.viewerAt = this.you();
     this.monitor.advance(delta);
   }
 
@@ -1764,6 +2345,10 @@ export class Main {
         pack.camera.aspect = w / h;
         pack.camera.updateProjectionMatrix();
       }
+      if (pack.fpv !== null) {
+        pack.fpv.aspect = w / h;
+        pack.fpv.updateProjectionMatrix();
+      }
     }
   }
 
@@ -1803,7 +2388,25 @@ export class Main {
     });
     window.addEventListener("mousemove", (e) => {
       this.glyphs.note({ type: "mouse_motion", relative: new Vec2(e.movementX, e.movementY) });
-      this.pack3d()?.pointerDrag(new Vec2(e.movementX, e.movementY));
+      // Godot reports mouse motion in the window's own pixels, which on a
+      // high-density screen are device pixels: the eye turns by those, so a
+      // move of the hand turns it, and the orbit camera's right-drag, as far
+      // in both clients.
+      this.mouseMoved(new Vec2(e.movementX, e.movementY).mul(window.devicePixelRatio || 1));
+      this.pack3d()?.pointerDrag(new Vec2(e.movementX, e.movementY).mul(window.devicePixelRatio || 1));
+    });
+    // The browser lets go of a locked pointer itself (Esc): the eye stops
+    // turning with the mouse then, as Esc frees it in Godot.
+    let locked = false;
+    document.addEventListener("pointerlockchange", () => {
+      const now = document.pointerLockElement === canvas;
+      if (locked && !now) {
+        const fpv = this.host.pack?.fpv ?? null;
+        if (fpv !== null) {
+          fpv.captured = false;
+        }
+      }
+      locked = now;
     });
     window.addEventListener("touchstart", (e) => this.glyphs.note({ type: "touch", pressed: true, position: new Vec2(e.touches[0]?.clientX ?? 0, e.touches[0]?.clientY ?? 0) }), { passive: true });
     canvas.addEventListener(
@@ -1891,6 +2494,24 @@ export class Main {
       paused: this.driver.paused,
       viewer: this.driver.viewer,
       player: this.player.id,
+      you:
+        this.player.id === ""
+          ? null
+          : {
+              status: this.player.status(),
+              cell: this.player.cell,
+              shown: { x: this.player.shown.x, z: this.player.shown.y },
+              present: this.player.present,
+              aboard: this.player.aboard,
+              core: this.player.view.pos ?? null,
+              room: this.nav?.roomAt(this.player.cell) ?? "",
+              prompt: this.interaction.prompt.text ?? "",
+              reading: this.interaction.panelOpen() ? (this.interaction.panel as PanelScreen).target : "",
+              using: this.computerOpen() ? String(this.computer?.desk.target ?? "") : "",
+              firstPerson: this.host.firstPerson,
+              fpv: pack?.fpv !== null && pack?.fpv !== undefined ? { yaw: pack.fpv.yaw, pitch: pack.fpv.pitch, captured: pack.fpv.captured, eye: pack.fpv.position.toArray() } : null,
+              locked: typeof document !== "undefined" && document.pointerLockElement !== null,
+            },
       ui: {
         screens: this.stack.screens.map((s) => s.constructor.name),
         top: top?.constructor.name ?? "",

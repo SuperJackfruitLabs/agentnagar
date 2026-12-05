@@ -9,6 +9,9 @@
 // The player's marker (a jade ring round the local player's feet) comes
 // with the player, in a later phase.
 
+import type { Object3D } from "three";
+import { colourHtml } from "../../core/gd";
+import * as PlayerMarker from "../../core/player_marker";
 import { LitPack } from "../lit/lit_pack";
 import { KIT_PREFIX, PIECES } from "../lit/pieces";
 import type { SunLook } from "../pack_3d";
@@ -26,5 +29,12 @@ export class SolarpunkPack extends LitPack {
 
   protected override townPieces(): readonly string[] {
     return PIECES;
+  }
+
+  // ---- Player marker ----
+
+  /** A jade ring round the local player's feet. */
+  override makePlayerMarker(): Object3D | null {
+    return PlayerMarker.ring(colourHtml(String(this.style.palette?.jade ?? "#3C9E7C")), 0.45);
   }
 }

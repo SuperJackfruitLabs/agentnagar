@@ -299,3 +299,40 @@ export async function packOf(dir: string): Promise<{ host: StyleHost; pack: Pack
   }
   return { host, pack: host.pack as Pack3D, model, motion, layout };
 }
+
+/** Every pack this build has, by folder: the 3D packs and the pixel-art pack. */
+export const PACKS: Readonly<Record<string, () => StylePack>> = { ...PACKS_3D, pixel_art: () => new PixelArtPack() };
+
+/**
+ * main.ts booted in a page (as bootedMainInPage) with every pack of this
+ * build registered under its own style.json and drawn by its own pack, and
+ * the packs of `prepared` (by default the one `--style` names, else voxel)
+ * loaded: what a Godot test that boots main.gd in a style boots.
+ */
+export async function bootedMainInStyle(args: readonly string[], options: { store?: MemoryStore; forTool?: boolean; prepared?: readonly string[]; begin?: boolean } = {}): Promise<Main> {
+  document.body.replaceChildren();
+  const main = new Main(null, document.body);
+  main.settings = new Settings(options.store ?? new MemoryStore());
+  main.options = parse(args);
+  main.forTool = options.forTool ?? false;
+  // The sample station's recording, read from the Godot project, as a
+  // workstation's computer asks for it.
+  main.readStationFile = async (path: string): Promise<Uint8Array | null> => sampleFiles().read(path);
+  main.startInterface();
+  for (const [dir, make] of Object.entries(PACKS)) {
+    main.host.register(dir, make);
+    main.host.setStyle(dir, styleJson(dir), assetsOf(dir));
+  }
+  await cityModule();
+  for (const dir of options.prepared ?? [main.options.style !== "" ? main.options.style : "voxel"]) {
+    await main.host.prepare(dir);
+  }
+  main.styles = main.host.discover();
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed())) {
+    throw new Error("the world did not start");
+  }
+  if (options.begin !== false) {
+    main.begin();
+  }
+  return main;
+}

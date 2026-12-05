@@ -8,10 +8,9 @@
 // recorded (the title's drift, the flights), the port asks the voxel pack's
 // orbit rig, and records the flights by watching the pack's `flyTo`. Other
 // styles a test needs to list or choose are registered for it, drawn by
-// the voxel pack. A page cannot close itself, so Quit is
-// never shown (as in Godot's own web build). The countdown to the tram is
-// the player controller's (W3), and the 2D pack's previews and camera are
-// not drawn by this build: those parts are noted where they would stand.
+// the voxel pack. A page cannot close itself, so Quit is never shown (as
+// in Godot's own web build). The 2D pack's previews and camera are not
+// drawn by this build: those parts are noted where they would stand.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -289,12 +288,16 @@ function tick(main: Main): number {
   return (main.driver.world as CityWorld).tick();
 }
 
+/** The HUD's prompt while it shows, else "" (Godot's prompt()). */
+function prompt(main: Main): string {
+  return main.hud.prompt.hidden ? "" : (main.hud.promptLabel.textContent ?? "");
+}
+
 // Joining by tram, Explore flies the view to the Square's stop at once,
-// where the player will step off. Once the player is on the ground no
-// second flight comes. Not ported: the HUD's countdown to the player's
-// tram ("Your tram reaches the Square in N s"), which the player
-// controller feeds the HUD's prompt (W3); the port checks that the player
-// rides in and steps off while it waits.
+// where the player will step off, and while the player waits to ride in
+// the prompt counts down the ticks until its tram reaches the Square
+// ("Your tram reaches the Square in N s"). Once the player is on the
+// ground no second flight comes.
 test("explore frames the square stop and counts down to the tram", async () => {
   const main = await titled();
   // Joining at 5, east:1 (entering at 1) has gone by: the next to reach
@@ -307,6 +310,7 @@ test("explore frames the square stop and counts down to the tram", async () => {
   title(main).explore.emit();
   const stop = CityGeometry.rectM(CityGeometry.roomOf(main.manifest, "room:tram-stop").rect).center().mul(100.0);
   expect(flown, "down to the Square's stop, where the player steps off, at once").toEqual([[stop, 1.2]]);
+  const countdown = new Map<number, number>();
   let off = -1;
   let waited = 0;
   for (let i = 0; i < 60; i++) {
@@ -315,11 +319,22 @@ test("explore frames the square stop and counts down to the tram", async () => {
       off = tick(main);
       break;
     }
+    if (!main.player.aboard) {
+      const m = /^Your tram reaches the Square in (\d+) s$/.exec(prompt(main));
+      expect(m !== null, "waiting to ride in: " + prompt(main)).toBe(true);
+      if (m !== null) {
+        countdown.set(tick(main), parseInt(m[1], 10));
+      }
+    }
     waited += 1;
     main.driver.stepOnce();
   }
   expect(off > 0, "rode in and stepped off").toBe(true);
   expect(waited > 20, `waited for the tram: ${waited} ticks`).toBe(true);
+  expect(countdown.size > 20, `counted down while it waited: ${countdown.size} ticks`).toBe(true);
+  for (const [t, n] of countdown) {
+    expect(n, `at tick ${t} the countdown is the ticks to the Square`).toBe(off - t);
+  }
   expect(flown.length, "no second flight").toBe(1);
 });
 
@@ -342,10 +357,9 @@ test("quit to title puts the title back as it was", async () => {
 });
 
 // Quit to title and then Explore joins again straight away: the last
-// visit leaves on the next tick, and the new visit rides in on the
-// soonest tram as a first one does. Not ported: that the HUD shows the
-// wait meanwhile ("Your tram reaches the Square in "), the player
-// controller's prompt (W3).
+// visit leaves on the next tick, the HUD showing the wait meanwhile
+// ("Your tram reaches the Square in "), and the new visit rides in on the
+// soonest tram as a first one does.
 test("quit to title then explore joins within a tick", async () => {
   const main = await titled();
   main.settings.setValue("interface", "join_as", "registered");
@@ -362,6 +376,7 @@ test("quit to title then explore joins within a tick", async () => {
   title(main).explore.emit();
   expect(main.player.id, "the core refuses a second arrival until the first has gone").toBe("");
   main.process(0.0);
+  expect(prompt(main).startsWith("Your tram reaches the Square in "), "the wait is shown: " + prompt(main)).toBe(true);
   main.driver.stepOnce();
   main.process(0.0);
   expect(main.player.id !== "", "joined on the next tick").toBe(true);
