@@ -827,9 +827,13 @@ export class StylePack extends Group {
    */
   protected fpvBody(show: boolean): void {
     const node = this.nodes.get(this.playerId) ?? null;
-    if (!show && (node === null || node === this.fpvHidden)) {
+    if (!show && node === null) {
       return;
     }
+    // Hidden already, it is hidden again each time: a pack may draw the
+    // body anew (a rider's far and near meshes, core/merge.ts), and its new
+    // meshes must keep to the shadows too. Godot hides parts, never makes
+    // new ones, and stops here.
     const target = !show ? node : this.fpvHidden;
     if (target === null || (show && target.parent === null)) {
       this.fpvHidden = null;

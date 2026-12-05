@@ -32,8 +32,9 @@
 //                         moved (`move`: [x, y], over `by` steps); a click
 //                         or tap on a ground point (`clickGround`,
 //                         `tapGround`: [x, z] in cm); a wait for a condition
-//                         (`until`: JS, `timeout`); and `log` (JS) run after
-//                         any step
+//                         (`until`: JS, `timeout`); a key pressed only
+//                         `when` (JS) holds; and `log` (JS) run after any
+//                         step
 //     --pad               give the page a synthetic standard controller
 //                         (navigator.getGamepads), which --steps presses
 //     --touch             emulate a touch screen (and a phone's metrics
@@ -237,7 +238,11 @@ if (stepsFile !== "") {
   steps = [];
   for (const step of JSON.parse(readFileSync(String(stepsFile), "utf8"))) {
     const pressKey = step["key"];
-    if (pressKey) {
+    // `when` (JS): the key is pressed only if it holds in the page then.
+    const skip = pressKey && step.when ? !(await evaluate(String(step.when))) : false;
+    if (skip) {
+      step.skipped = true;
+    } else if (pressKey) {
       const k = keyOf(pressKey);
       const modifiers = step.shift ? 8 : 0;
       const text = k.key.length === 1 ? k.key : undefined;
