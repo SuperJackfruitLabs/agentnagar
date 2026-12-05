@@ -307,3 +307,250 @@ fn an_empty_allocation_needs_no_freeing() {
     // SAFETY: freeing length 0 frees nothing.
     unsafe { city_free(p, 0) };
 }
+
+// ---- The terminal grid ----
+
+use city_client::term::{Grid, to_godot_rgba};
+
+/// Feeds `bytes` to the terminal `h` through module memory.
+fn term_feed(h: u32, bytes: &[u8]) -> i32 {
+    let input = Input::bytes(bytes);
+    // SAFETY: the input is a live allocation of its length.
+    unsafe { city_term_feed(h, input.ptr, input.len) }
+}
+
+fn term_ints(ptr: *mut u8) -> Vec<i32> {
+    take(ptr)
+        .chunks_exact(4)
+        .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+fn term_runs(h: u32, row: i32) -> Value {
+    serde_json::from_str(&take_str(city_term_row_runs(h, row))).unwrap()
+}
+
+/// What `TermGrid.row_runs` hands GDScript, as the JSON the module writes.
+fn grid_runs(grid: &Grid, row: u16) -> Value {
+    let colour = |c| {
+        let (r, g, b, a) = to_godot_rgba(c);
+        serde_json::json!([r, g, b, a])
+    };
+    Value::Array(
+        grid.row_runs(row)
+            .into_iter()
+            .map(|run| {
+                serde_json::json!({
+                    "text": run.text, "col": run.col, "cells": run.cells,
+                    "fg": colour(run.fg), "bg": colour(run.bg), "bold": run.bold,
+                    "italic": run.italic, "underline": run.underline, "inverse": run.inverse,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Bytes like a shell's first output: a coloured prompt, a command, an
+/// inverse status line, a wide character, a title and the modes.
+const SHELL: &[u8] = "\x1b[32m$ \x1b[0mls\r\n\x1b[1;7m README \x1b[0m 漢😀e\u{301}\r\n\x1b]0;Station Shell\x07\x1b[?1h\x1b[?2004h\x1b[48;2;10;20;30m \x1b[38;5;208mx\x1b[0m"
+    .as_bytes();
+
+#[test]
+fn the_terminal_through_the_module_is_the_grid() {
+    let mut grid = Grid::new(20, 4);
+    let h = city_term_new();
+    assert_ne!(h, 0);
+    assert_eq!(city_term_setup(h, 20, 4), 1);
+    assert_eq!(term_ints(city_term_changed_rows(h)), [0, 1, 2, 3]);
+    grid.take_changed_rows();
+
+    assert_eq!(term_feed(h, SHELL), 1);
+    grid.feed(SHELL);
+    let changed: Vec<i32> = grid
+        .take_changed_rows()
+        .into_iter()
+        .map(i32::from)
+        .collect();
+    assert_eq!(term_ints(city_term_changed_rows(h)), changed);
+    assert!(
+        term_ints(city_term_changed_rows(h)).is_empty(),
+        "cleared on read"
+    );
+    for row in 0..4 {
+        assert_eq!(term_runs(h, row), grid_runs(&grid, row as u16), "row {row}");
+    }
+    let prompt = &term_runs(h, 0)[0];
+    assert_eq!(prompt["text"], "$ ");
+    assert_eq!(prompt["fg"], serde_json::json!([0, 205, 0, 255]), "SGR 32");
+    assert_eq!(
+        prompt["bg"],
+        serde_json::json!([0, 0, 0, 0]),
+        "the default colour"
+    );
+    let (col, row) = grid.cursor();
+    assert_eq!(
+        term_ints(city_term_cursor(h)),
+        [i32::from(col), i32::from(row)]
+    );
+    assert_eq!(term_ints(city_term_size(h)), [20, 4]);
+    assert_eq!(take_str(city_term_title(h)), "Station Shell");
+    assert_eq!(city_term_application_cursor(h), 1);
+    assert_eq!(city_term_bracketed_paste(h), 1);
+    assert_eq!(city_term_alternate_screen(h), 0);
+    assert_eq!(city_term_cursor_visible(h), 1);
+
+    // Scrolling back, a resize, the alternate screen.
+    let lines: Vec<u8> = (0..30)
+        .flat_map(|i| format!("line {i}\r\n").into_bytes())
+        .collect();
+    term_feed(h, &lines);
+    grid.feed(&lines);
+    assert_eq!(city_term_scrollback(h, 10), 1);
+    grid.set_scrollback(10);
+    assert_eq!(city_term_scrollback_offset(h), 10);
+    assert_eq!(city_term_cursor_visible(h), 0, "hidden while scrolled back");
+    assert_eq!(term_runs(h, 0), grid_runs(&grid, 0));
+    city_term_scrollback(h, -3);
+    grid.set_scrollback(0);
+    assert_eq!(city_term_scrollback_offset(h), 0, "a negative offset is 0");
+    assert_eq!(city_term_resize(h, 8, 3), 1);
+    grid.resize(8, 3);
+    assert_eq!(term_ints(city_term_size(h)), [8, 3]);
+    for row in 0..3 {
+        assert_eq!(term_runs(h, row), grid_runs(&grid, row as u16));
+    }
+    term_feed(h, b"\x1b[?1049h");
+    assert_eq!(city_term_alternate_screen(h), 1);
+    term_feed(h, b"\x1b[?25l");
+    assert_eq!(city_term_cursor_visible(h), 0, "DECTCEM");
+    assert_eq!(city_term_free(h), 1);
+}
+
+#[test]
+fn bytes_that_are_not_utf8_are_fed_as_they_are() {
+    let mut grid = Grid::new(10, 2);
+    grid.feed(&[0xff, b'A', 0xc0, b'B']);
+    let h = city_term_new();
+    city_term_setup(h, 10, 2);
+    assert_eq!(
+        term_feed(h, &[0xff, b'A', 0xc0, b'B']),
+        1,
+        "no bad-utf8 here"
+    );
+    assert_eq!(term_runs(h, 0), grid_runs(&grid, 0));
+    city_term_free(h);
+}
+
+#[test]
+fn rows_out_of_range_have_no_runs_and_sizes_clamp() {
+    let h = city_term_new();
+    city_term_setup(h, 10, 2);
+    term_feed(h, b"hi");
+    for row in [2, 999_999, i32::MAX, -1] {
+        assert_eq!(term_runs(h, row), serde_json::json!([]), "row {row}");
+    }
+    assert!(!term_runs(h, 0).as_array().unwrap().is_empty());
+    city_term_setup(h, 0, 0);
+    term_feed(h, b"more text than a single cell can hold");
+    assert_eq!(
+        term_ints(city_term_size(h)),
+        [1, 2],
+        "clamped as Grid::new clamps"
+    );
+    city_term_resize(h, 70_000, -5);
+    assert_eq!(term_ints(city_term_size(h)), [i32::from(u16::MAX), 2]);
+    city_term_free(h);
+}
+
+#[test]
+fn a_terminal_before_setup_answers_as_a_term_grid_without_a_grid() {
+    let h = city_term_new();
+    assert_eq!(term_feed(h, b"ignored"), 1, "fed nowhere");
+    assert_eq!(city_term_resize(h, 10, 10), 1);
+    assert_eq!(city_term_scrollback(h, 3), 1);
+    assert_eq!(term_ints(city_term_size(h)), [0, 0]);
+    assert_eq!(term_ints(city_term_cursor(h)), [0, 0]);
+    assert!(term_ints(city_term_changed_rows(h)).is_empty());
+    assert_eq!(term_runs(h, 0), serde_json::json!([]));
+    assert_eq!(take_str(city_term_title(h)), "");
+    assert_eq!(city_term_scrollback_offset(h), 0);
+    for flag in [
+        city_term_cursor_visible,
+        city_term_alternate_screen,
+        city_term_application_cursor,
+        city_term_bracketed_paste,
+    ] {
+        assert_eq!(flag(h), 0, "false, as TermGrid says without a grid");
+    }
+    city_term_free(h);
+}
+
+#[test]
+fn an_unknown_terminal_handle_is_refused() {
+    let h = city_term_new();
+    assert_eq!(city_term_free(h), 1);
+    for gone in [0, h] {
+        assert_eq!(
+            error_code(&take_str(city_term_row_runs(gone, 0))),
+            "unknown-handle"
+        );
+        assert_eq!(
+            error_code(&take_str(city_term_title(gone))),
+            "unknown-handle"
+        );
+        assert_eq!(city_term_setup(gone, 10, 2), 0);
+        assert_eq!(term_feed(gone, b"x"), 0);
+        // SAFETY: a null pointer is refused unread.
+        assert_eq!(unsafe { city_term_feed(gone, std::ptr::null(), 4) }, 0);
+        assert_eq!(city_term_resize(gone, 10, 2), 0);
+        assert_eq!(city_term_scrollback(gone, 1), 0);
+        assert_eq!(city_term_scrollback_offset(gone), -1);
+        assert!(term_ints(city_term_size(gone)).is_empty());
+        assert!(term_ints(city_term_cursor(gone)).is_empty());
+        assert!(term_ints(city_term_changed_rows(gone)).is_empty());
+        for flag in [
+            city_term_cursor_visible,
+            city_term_alternate_screen,
+            city_term_application_cursor,
+            city_term_bracketed_paste,
+        ] {
+            assert_eq!(flag(gone), -1);
+        }
+        assert_eq!(city_term_free(gone), 0);
+    }
+}
+
+#[test]
+fn a_null_pointer_with_a_length_feeds_nothing() {
+    let h = city_term_new();
+    city_term_setup(h, 10, 2);
+    city_term_changed_rows(h);
+    // SAFETY: a null pointer with a non-zero length is refused unread.
+    assert_eq!(unsafe { city_term_feed(h, std::ptr::null(), 4) }, -1);
+    // SAFETY: nothing is read for length 0.
+    assert_eq!(unsafe { city_term_feed(h, std::ptr::null(), 0) }, 1);
+    assert!(
+        term_ints(city_term_changed_rows(h)).is_empty(),
+        "nothing changed"
+    );
+    city_term_free(h);
+}
+
+#[test]
+fn terminals_and_worlds_have_handles_of_their_own() {
+    let (a, b) = (city_term_new(), city_term_new());
+    assert_ne!(a, b);
+    city_term_setup(a, 10, 2);
+    term_feed(a, b"only a");
+    city_term_setup(b, 10, 2);
+    assert_eq!(term_runs(b, 0)[0]["text"], "          ", "b is untouched");
+    let w = city_world_new();
+    city_world_free(w);
+    assert_eq!(
+        term_ints(city_term_size(a)),
+        [10, 2],
+        "freeing a world frees no terminal"
+    );
+    city_term_free(a);
+    city_term_free(b);
+}

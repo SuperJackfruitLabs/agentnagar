@@ -2,7 +2,9 @@
 //! for the browser client, with a plain C ABI: no `wasm-bindgen`, no JS glue,
 //! and nothing imported from the host (no clock, no randomness, no WASI).
 //! Each `city_world_*` export is the `CityWorld` method of the same name in
-//! `city-godot`, with the same semantics and the same JSON in and out.
+//! `city-godot`, with the same semantics and the same JSON in and out; each
+//! `city_term_*` export is the `TermGrid` method of the same name (see the
+//! `term` module).
 //!
 //! # Memory
 //!
@@ -78,8 +80,25 @@
 //! | `city_world_set_checking` | `handle, on` | 1, or 0 |
 //! | `city_world_violations_json` | `handle` | JSON |
 //! | `city_world_replay_json` | `handle` | JSON |
+//! | `city_term_new` | none | handle |
+//! | `city_term_free` | `handle` | 1, or 0 |
+//! | `city_term_setup` | `handle, cols, rows` | 1, or 0 |
+//! | `city_term_feed` | `handle, bytes` | 1, 0, or -1 for a null pointer |
+//! | `city_term_resize` | `handle, cols, rows` | 1, or 0 |
+//! | `city_term_size` | `handle` | `i32` array |
+//! | `city_term_changed_rows` | `handle` | `i32` array |
+//! | `city_term_row_runs` | `handle, row` | JSON |
+//! | `city_term_cursor` | `handle` | `i32` array |
+//! | `city_term_cursor_visible` | `handle` | 1, 0, or -1 |
+//! | `city_term_alternate_screen` | `handle` | 1, 0, or -1 |
+//! | `city_term_application_cursor` | `handle` | 1, 0, or -1 |
+//! | `city_term_bracketed_paste` | `handle` | 1, 0, or -1 |
+//! | `city_term_title` | `handle` | string (not JSON) |
+//! | `city_term_scrollback` | `handle, lines` | 1, or 0 |
+//! | `city_term_scrollback_offset` | `handle` | lines, or -1 |
 //!
-//! A string parameter in the table is two wasm parameters, `ptr, len`.
+//! A string parameter in the table is two wasm parameters, `ptr, len`, and
+//! so are `city_term_feed`'s bytes, which need not be UTF-8.
 //!
 //! # Panels
 //!
@@ -91,6 +110,10 @@
 //! `panel_json` gives `not-configured`, as Godot does before a folder is
 //! set; after it, every lookup rule and error is `Session::panel_json_in`'s
 //! (a name never stored reads as absent: `panel-missing`).
+
+mod term;
+
+pub use term::*;
 
 use city_client::Session;
 use serde_json::json;
@@ -133,7 +156,7 @@ fn worlds() -> MutexGuard<'static, Worlds> {
     WORLDS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn error(code: &str, message: impl Into<String>) -> String {
+pub(crate) fn error(code: &str, message: impl Into<String>) -> String {
     json!({"error": {"code": code, "message": message.into()}}).to_string()
 }
 
@@ -173,7 +196,7 @@ unsafe fn input<'a>(name: &str, ptr: *const u8, len: usize) -> Result<&'a str, S
 }
 
 /// A result block holding `bytes` (see the crate's doc comment).
-fn result(bytes: &[u8]) -> *mut u8 {
+pub(crate) fn result(bytes: &[u8]) -> *mut u8 {
     let Ok(n) = u32::try_from(bytes.len()) else {
         return result(error("too-large", "the result is over 4 GiB").as_bytes());
     };

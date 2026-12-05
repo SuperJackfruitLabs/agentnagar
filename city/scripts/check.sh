@@ -2,7 +2,7 @@
 # Every check the city workspace must pass: formatting, lints, tests, the
 # WebAssembly builds of the pure core and the browser module (built, checked
 # to import nothing, and run in Node against the native session's
-# projection), the release-only scale gate, the
+# projection and terminal cells), the release-only scale gate, the
 # district fixture against its generator, the third-party notices against
 # Cargo.lock and the bundled fonts, the style kits' tests, the
 # packaging and bench scripts' logic and, when Godot is installed, the client's headless tests against
@@ -15,9 +15,11 @@ cargo test --workspace
 cargo build -p city-core -p city-web --target wasm32-unknown-unknown
 scripts/build-web.sh
 projection="$(mktemp)"
-trap 'rm -f "$projection"' EXIT
+terminal="$(mktemp)"
+trap 'rm -f "$projection" "$terminal"' EXIT
 cargo run -q -p city-web --example projection > "$projection"
-node crates/city-web/tests/smoke.mjs web/wasm/city_web.wasm "$projection"
+cargo run -q -p city-web --example terminal > "$terminal"
+node crates/city-web/tests/smoke.mjs web/wasm/city_web.wasm "$projection" "$terminal"
 cargo test --release -p city-core -- --ignored scale_district
 python3 fixtures/district/generate.py --check
 python3 scripts/third_party_notices.py --check
