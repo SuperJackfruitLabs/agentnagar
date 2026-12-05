@@ -9,23 +9,31 @@
 // by the style pack shown. Every feed is a fixture, and the fixture notice
 // says so on screen.
 //
+// The map opens over play, the game menu or the title, and the displays
+// show their panels in the world at three distances and in the overlay.
+//
 // Not here yet, each with the phase that brings it: walking, first person
 // and what the player does (W3: the player controller attaches at
-// `attachPlayer`, and the HUD's prompt and hints are ready for it); the map
-// and the displays' panels (W5); the station computer (W6). An option or a
-// key that asks for one of them says so on screen.
+// `attachPlayer`, and the HUD's prompt and hints are ready for it; a read
+// the core confirms opens its overlay through `onReadBegan`); the station
+// computer (W6). An option or a key that asks for one of them says so on
+// screen.
 
 import "./core/ui/ui.css";
 import { CustomToneMapping, PCFShadowMap, SRGBColorSpace, Scene, WebGLRenderer } from "three";
 import * as CityArgs from "./core/args";
 import { setCatalogue } from "./core/catalogue";
 import * as CityGeometry from "./core/city_geometry";
+import { kinds } from "./core/catalogue";
 import { CityModule, CityWorld } from "./core/city_world";
 import type { Dict } from "./core/gd";
 import { Vec2 } from "./core/gd";
 import type { InputEvent } from "./core/input_router";
 import { InputRouter, KEY, PadReader, fromKeyboard, fromMouseButton } from "./core/input_router";
 import { Motion } from "./core/motion";
+import { MapModel } from "./core/map/map_model";
+import { MapScreen } from "./core/map/map_screen";
+import { MapTheme } from "./core/map/map_theme";
 import { NavQuery } from "./core/nav_query";
 import * as CityPaths from "./core/paths";
 import { SceneModel } from "./core/scene_model";
@@ -34,6 +42,7 @@ import { StyleHost } from "./core/style_host";
 import { TramTimes } from "./core/tram_times";
 import { DevPanel } from "./core/ui/dev_panel";
 import { InputGlyphs } from "./core/ui/input_glyphs";
+import { PanelScreen } from "./core/ui/panel_screen";
 import { PlayHud } from "./core/ui/play_hud";
 import type { Screen } from "./core/ui/screen";
 import { ScreenStack } from "./core/ui/screen_stack";
@@ -49,6 +58,7 @@ import { UiTheme } from "./core/ui/ui_theme";
 import { WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack } from "./styles/style_pack";
+import * as Surfaces from "./styles/surfaces";
 import { VoxelPack } from "./styles/voxel/pack";
 import { PixelArtPack } from "./styles/pixel_art/pack";
 
@@ -59,8 +69,9 @@ const PANELS = ["panels/guild-hall.json", "panels/library-shelves.json", "panels
 const LONGEST_FRAME_S = 0.5;
 /** How long the camera takes to fly down from the title (StylePack.FLIGHT_S). */
 const FLIGHT_S = 1.2;
+/** How long a spectator's view glides to a place the map's Go chose; calm mode cuts. */
+const MAP_FLIGHT_S = 0.6;
 /** What a later phase brings, said when it is asked for. */
-const MAP_LATER = "The map is not in this build yet.";
 const FIRST_PERSON_LATER = "First person is not in this build yet.";
 const STATION_LATER = "The station computer is not in this build yet.";
 
@@ -114,6 +125,16 @@ export class Main {
   menu: GameMenu | null = null;
   /** The title, while it shows. */
   title: TitleScreen | null = null;
+  /** The map while it is open, else null or closed. */
+  map: MapScreen | null = null;
+  /** The latest projection of the viewer shown, for the map's counts of people inside. */
+  lastProjection: Dict = {};
+  /** Whether the main view draws no 3D (the map holds it off while it covers the window). */
+  disable3d = false;
+  /** The overlay open now (Inspect or Read), else null or closed (InteractionController._panel). */
+  panel: PanelScreen | null = null;
+  /** The overlay opened for a reading the core confirmed: it closes when that reading ends (InteractionController._reading_panel). */
+  readingPanel: PanelScreen | null = null;
 
   // In play, a projection lands over frames (see WorldDriver.frame), one
   // stage a frame after it arrives: the model takes it, the scene takes the
@@ -304,6 +325,8 @@ export class Main {
     this.manifest = JSON.parse(world.layoutJson());
     this.nav = NavQuery.fromLayout(this.manifest);
     this.trams = TramTimes.fromLayout(this.manifest);
+    // Every style draws the displays' panels on their surfaces.
+    this.host.surfaces = this.displays();
     this.driver.setSpeed(options.speed);
     return true;
   }
@@ -364,6 +387,9 @@ export class Main {
     if (options.open_menu && !title) {
       this.openMenu();
     }
+    if (options.map) {
+      this.openMap(options.place);
+    }
     return true;
   }
 
@@ -384,6 +410,7 @@ export class Main {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     renderer.info.autoReset = false;
+    this.host.renderer = renderer;
     return true;
   }
 
@@ -478,7 +505,7 @@ export class Main {
     r.style_step.connect((d) => dev.stepStyle(d));
     r.zoom.connect((d) => this.host.pack?.zoomStep(d));
     r.menu.connect(() => this.onMenu());
-    r.map.connect(() => this.hud.notify(MAP_LATER));
+    r.map.connect(() => this.onMapIntent());
     r.dev_panel.connect(() => dev.toggle());
     r.toggle_fpv.connect(() => this.hud.notify(FIRST_PERSON_LATER));
     // Walking, acting and the look: the player controller's (W3).
@@ -543,13 +570,10 @@ export class Main {
     const menu = new GameMenu();
     this.menu = menu;
     menu.resume.connect(() => this.closeScreen(menu));
-    menu.open_map.connect(() => this.hud.notify(MAP_LATER));
+    menu.open_map.connect(() => this.openMap());
     menu.open_style.connect(() => this.openStylePicker());
     menu.open_settings.connect(() => this.openSettings());
     menu.open_about.connect(() => this.openAbout());
-    // The map is the next phase's (W5): its button stays hidden, as
-    // Godot's does where the map cannot open.
-    menu.mapAvailable = false;
     menu.settingsAvailable = true;
     menu.titleAvailable = true;
     menu.quit_to_title.connect(() => this.quitToTitle());
@@ -627,10 +651,8 @@ export class Main {
     this.hud.setVisible(false);
     const title = new TitleScreen();
     this.title = title;
-    // The map is the next phase's (W5); Map & read stays hidden, as it
-    // does in Godot where the map cannot open.
-    title.mapAvailable = false;
     title.explore.connect(() => this.explore());
+    title.map_and_read.connect(() => this.openMap());
     title.open_settings.connect(() => this.openSettings());
     title.open_about.connect(() => this.openAbout());
     this.stack.push(title);
@@ -870,8 +892,12 @@ export class Main {
    */
   attachPlayer(_id: string): void {}
 
-  /** An act of the player's (walk to, act, more, stop, change look): the player controller's, from W3. */
-  playerIntent(_intent: string, _at: Vec2 | null = null): void {}
+  /**
+   * An act of the player's (walk to, act, more, stop, change look; the
+   * map's Go: `stop_using`, then `go_room` with the room to walk to): the
+   * player controller's, from W3.
+   */
+  playerIntent(_intent: string, _at: Vec2 | null = null, _room = ""): void {}
 
   /**
    * Watches `v`'s view in the style shown now, without rebuilding it: the
@@ -957,6 +983,218 @@ export class Main {
     this.host.placeAvatar(trail.pos, trail.dir, walking ? "walking" : rest === "walking" ? "standing" : rest, this.motion.pace(id) * this.driver.speed);
   }
 
+  // ---- The map ----
+
+  /**
+   * Opens the map over whatever is on top (play, the game menu or the
+   * title), with `placeId` (a facility or a room) selected when given. It
+   * shows the latest projection's counts and where the player, or the
+   * viewer followed, is now.
+   */
+  openMap(placeId = ""): void {
+    if (this.host.pack === null || Object.keys(this.manifest).length === 0 || this.mapOpen()) {
+      return;
+    }
+    const map = new MapScreen();
+    this.map = map;
+    map.model = MapModel.fromLayout(this.manifest);
+    map.model.addThings(this.host.surfaces);
+    map.host = this.host;
+    map.glyphs = this.glyphs;
+    map.themeMap = MapTheme.fromStyle(this.host.pack.style);
+    map.projection = this.lastProjection;
+    map.you = this.you();
+    map.youFacing = this.youFacing();
+    map.viewport = this;
+    map.go.connect((id) => this.onMapGo(id));
+    map.read.connect((id) => this.readFromMap(id));
+    // Pushed before it opens: opening stops the main view's 3D.
+    this.stack.push(map);
+    map.open(placeId);
+  }
+
+  mapOpen(): boolean {
+    return this.map !== null && this.stack.screens.includes(this.map);
+  }
+
+  /** M or the left-stick press in play opens the map. The press is used up here, so it cannot reach the map it opened and close it again. */
+  private onMapIntent(): void {
+    if (this.stack.top() === this.hud) {
+      this.openMap();
+    }
+  }
+
+  /**
+   * "You are here", in metres: the player where they show, else the viewer
+   * followed, else no one. (The player is shown where the core's trail has
+   * them until the player controller predicts them: W3.)
+   */
+  you(): Vec2 | null {
+    const v = this.player.id !== "" ? this.player.id : this.driver.viewer;
+    if (v !== "" && v !== "public" && this.motion.has(v)) {
+      return this.motion.sample(v, this.shownTime()).pos.div(100.0);
+    }
+    return null;
+  }
+
+  /** Which way "you" face: the way the player or the viewer followed goes, or at rest the way they face; zero for no one. */
+  youFacing(): Vec2 {
+    const v = this.player.id !== "" ? this.player.id : this.driver.viewer;
+    if (v === "" || v === "public" || !this.motion.has(v)) {
+      return new Vec2(0, 0);
+    }
+    const dir = this.motion.sample(v, this.shownTime()).dir;
+    if (!dir.isZero() || this.player.id === "") {
+      return dir;
+    }
+    const facing = Number(this.player.view.facing ?? 0) * (Math.PI / 180);
+    return new Vec2(Math.sin(facing), -Math.cos(facing));
+  }
+
+  /**
+   * The map's Go for `placeId` (a facility). The map closes, and the game
+   * menu under it. A player walks to its first room by the core's rules
+   * (the player controller's `go_room`, through `playerIntent`). Watching,
+   * the view glides there keeping its heading. From the title nobody
+   * joins: the title's camera goes there, stops drifting, and the title
+   * stays.
+   */
+  onMapGo(placeId: string): void {
+    const map = this.map as MapScreen;
+    const place = map.model.place(placeId);
+    this.stack.remove(map);
+    if (this.menu !== null && this.stack.top() === this.menu) {
+      this.stack.remove(this.menu);
+    }
+    if (place === null) {
+      return;
+    }
+    const centreCm = place.centre.mul(100.0);
+    const seconds = this.calm() ? 0.0 : MAP_FLIGHT_S;
+    if (this.title !== null) {
+      this.host.pack?.titleDrift(false);
+      this.host.pack?.flyTo(centreCm, seconds, true);
+      return;
+    }
+    if (this.player.id === "") {
+      this.host.pack?.flyTo(centreCm, seconds, true);
+      return;
+    }
+    if (place.rooms.length === 0) {
+      return;
+    }
+    if (this.player.aboard) {
+      // A ride can't be left between stops.
+      this.hud.notify("Get off the tram first: A at the next stop.");
+      return;
+    }
+    if (this.player.view.seat !== null && this.player.view.seat !== undefined) {
+      this.playerIntent("stop_using");
+    }
+    this.playerIntent("go_room", null, this.goRoom(place.rooms));
+  }
+
+  /**
+   * Which of a place's `rooms` the map's Go walks to: at a tram stop, the
+   * platform trams leave from, going on to another stop (at the Avenue, the
+   * westbound one); otherwise the first room.
+   */
+  goRoom(rooms: readonly { id: string }[]): string {
+    for (const r of rooms) {
+      const at = this.trams.platform(String(r.id));
+      if (at !== null && this.trams.runsOn(at.line, at.stop, at.direction)) {
+        return String(r.id);
+      }
+    }
+    return String(rooms[0].id);
+  }
+
+  /** Where the displays' level of detail is measured from: the player where it shows, else the camera's point on the ground (null for none). */
+  surfaceFocus(): Vec2 | null {
+    const id = this.player.id;
+    if (id !== "" && !this.player.aboard && this.motion.has(id)) {
+      return this.motion.sample(id, this.shownTime()).pos;
+    }
+    return this.host.pack !== null ? this.host.pack.cameraGroundPos() : null;
+  }
+
+  /** A display chosen on the map's List tab: its overlay, read, over the map. */
+  readFromMap(id: string): void {
+    const placement = CityGeometry.placements(this.manifest).find((p) => p.id === id);
+    this.openPanel({ type: "placement", target: id, kind: placement?.kind ?? "" }, true);
+  }
+
+  /**
+   * The core has the player reading `target` ({type, target, kind}, as
+   * Interact gives a target): its overlay opens, read. The player
+   * controller calls this once the core confirms the read it asked for
+   * (InteractionController._follow_reading), and `onReadEnded` once the
+   * player reads it no longer.
+   */
+  onReadBegan(target: Dict): PanelScreen {
+    this.readingPanel = this.openPanel(target, true);
+    return this.readingPanel;
+  }
+
+  /** The player reads no longer (stepped away, stopped, or moved): the overlay of that reading closes. */
+  onReadEnded(): void {
+    if (this.readingPanel !== null && this.stack.screens.includes(this.readingPanel)) {
+      this.stack.remove(this.readingPanel);
+    }
+    this.readingPanel = null;
+  }
+
+  /** Opens the overlay on `target`, read or inspected: its kind, and the panel its placement shows when it is bound to one (InteractionController._open_panel). */
+  openPanel(target: Dict, reading = false): PanelScreen {
+    const id = String(target.target);
+    const screen = new PanelScreen();
+    this.stack.push(screen);
+    const panel = target.type === "placement" ? this.panelOf(id) : {};
+    screen.open(id, panel, kinds()[String(target.kind)] ?? {}, reading, this.sourceOf(id));
+    this.panel = screen;
+    return screen;
+  }
+
+  /** Whether the overlay `openPanel` opened is still on the stack. */
+  panelOpen(): boolean {
+    return this.panel !== null && this.stack.screens.includes(this.panel);
+  }
+
+  /** The panel placement `id` shows (see city-contracts Panel), or {} when it is bound to none (InteractionController.panel_of). */
+  panelOf(id: string): Dict {
+    const world = this.driver.world;
+    if (world === null) {
+      return {};
+    }
+    try {
+      const shown = JSON.parse(world.panelJson(id));
+      return shown !== null && typeof shown === "object" && !Array.isArray(shown) && !("error" in shown) ? shown : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** Where placement `id`'s content comes from (its binding's source), or "" for one bound to none (InteractionController.source_of). */
+  sourceOf(id: string): string {
+    for (const d of this.manifest.city?.districts ?? []) {
+      for (const p of d.placements ?? []) {
+        if (p.id === id && p.binding !== null && typeof p.binding === "object") {
+          return String(p.binding.source ?? "");
+        }
+      }
+    }
+    return "";
+  }
+
+  /** The displays, each with the panel it shows (InteractionController.displays). */
+  displays(): Dict[] {
+    const out: Dict[] = Surfaces.ofLayout(this.manifest, StylePack.kinds());
+    for (const s of out) {
+      s.panel = this.panelOf(s.id);
+    }
+    return out;
+  }
+
   // ---- The projection's path ----
 
   /**
@@ -968,9 +1206,13 @@ export class Main {
   }
 
   private onProjected(p: Dict): void {
+    this.lastProjection = p;
     // Placement commands change the core's grid: the client's copy follows
     // it from this tick on.
     this.nav?.applyChanges(p.grid_changes ?? []);
+    if (this.mapOpen()) {
+      (this.map as MapScreen).projection = p;
+    }
     // An older projection still landing goes first, whole, so ticks reach
     // the scene once each and in order.
     this.drain();
@@ -1129,7 +1371,7 @@ export class Main {
     this.driver.frame(delta);
     const renderer = this.renderer;
     const camera = this.host.pack?.activeCamera() ?? null;
-    if (renderer !== null && camera !== null) {
+    if (renderer !== null && camera !== null && !this.disable3d) {
       renderer.info.reset();
       renderer.render(this.scene, camera);
     }
@@ -1171,10 +1413,18 @@ export class Main {
     // Everyone is placed for the frame: plants part round them.
     this.host.sway(delta);
     this.host.updateCutaway(null, this.roomOf(this.host.pack?.selected ?? ""));
+    this.host.updateSurfaces(this.surfaceFocus(), this.panelOpen() ? (this.panel as PanelScreen).target : "", "");
     this.host.pack?.process(delta);
     // The world keeps running behind the game menu: its header keeps up.
     if (this.menu !== null && this.stack.screens.includes(this.menu)) {
       this.menu.header.textContent = this.who();
+    }
+    // And behind the map, where "you are here" moves live.
+    if (this.mapOpen()) {
+      const map = this.map as MapScreen;
+      map.you = this.you();
+      map.youFacing = this.youFacing();
+      map.model.trams.speed = this.trams.speed;
     }
   }
 

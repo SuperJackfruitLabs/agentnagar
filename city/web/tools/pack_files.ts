@@ -38,6 +38,7 @@ export const ROOTS: Record<string, string> = {
   styles: join(CITY, "godot", "styles"),
   fixtures: join(CITY, "fixtures"),
   glyphs: join(CITY, "godot", "core", "ui", "glyphs"),
+  map: join(CITY, "godot", "core", "map", "icons"),
   wasm: join(web, "wasm"),
 };
 
@@ -59,6 +60,9 @@ export const SERVED: Record<string, string> = {
  * prompt and hints show (core/ui/input_glyphs.ts).
  */
 export const GLYPHS = ["sun.svg", "moon.svg", "rain.svg", ...["a", "b", "x", "y", "back", "start", "ls", "rs", "lb", "rb", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "lt", "rt", "dpad"].map((g) => `${g}.svg`)];
+
+/** The map's four category icons and "you are here" (core/map/map_screen.ts), fetched as the map opens. */
+export const MAP_ICONS = ["workshop.svg", "library.svg", "transit.svg", "park.svg", "you.svg"];
 
 /** A font resource of a style's `ui` block as a path under the styles folder. */
 function underStyles(res: unknown): string | null {
@@ -125,6 +129,9 @@ export function siteFiles(): [string, string][] {
   }
   for (const glyph of GLYPHS) {
     add("glyphs", glyph);
+  }
+  for (const icon of MAP_ICONS) {
+    add("map", icon);
   }
   add("wasm", "city_web.wasm");
   return [...out].sort((a, b) => (a[0] < b[0] ? -1 : 1));

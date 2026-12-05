@@ -551,12 +551,13 @@ test("the page's query string gives the launch options and says what it does not
   // What this build acts on says nothing; what comes in a later phase is said.
   const styles = ["voxel"];
   // Since W4 the player joins (as, look), and the title, the game menu, the
-  // developer panel and the frame cap are acted on.
-  const actedOn = ["--crowd=0", "--style=voxel", "--as=none", "--open-all", "--no-hud", "--camera=street", "--viewer=public", "--as=observer", "--look=1,2", "--dev", "--title", "--open-menu", "--fps=30"];
+  // developer panel and the frame cap are acted on; since W5 the map and
+  // the place it opens on.
+  const actedOn = ["--crowd=0", "--style=voxel", "--as=none", "--open-all", "--no-hud", "--camera=street", "--viewer=public", "--as=observer", "--look=1,2", "--dev", "--title", "--open-menu", "--fps=30", "--map", "--place=room:plaza"];
   expect(notSupported(actedOn, styles), "acted on").toEqual([]);
   const said = (args: string[]): string[] => notSupported(args, styles).map((line) => line.split(":")[0]);
-  const later = ["--fpv", "--camera=fpv", "--map", "--style=pixel_art"];
-  expect(said(later), "said, each by its name").toEqual(["fpv", "camera=fpv", "map", "style=pixel_art"]);
+  const later = ["--fpv", "--camera=fpv", "--style=pixel_art"];
+  expect(said(later), "said, each by its name").toEqual(["fpv", "camera=fpv", "style=pixel_art"]);
   // The title's rule is the options' own (CityArgs.shows_title).
   expect(showsTitle(parse([]), false), "a plain launch opens on the title").toBe(true);
   expect(showsTitle(parse([]), true), "not a test or a tool").toBe(false);
