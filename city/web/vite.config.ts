@@ -121,6 +121,8 @@ export default defineConfig(({ command }) => ({
   test: {
     include: ["tests/**/*.test.ts"],
     environment: "node",
+    // A test's document has no network (tests/setup_network.ts).
+    setupFiles: ["tests/setup_network.ts"],
     testTimeout: 60000,
   },
 }));
