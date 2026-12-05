@@ -77,7 +77,7 @@ const LONGEST_FRAME_S = 0.5;
 const FLIGHT_S = 1.2;
 /** How long a spectator's view glides to a place the map's Go chose; calm mode cuts. */
 const MAP_FLIGHT_S = 0.6;
-/** What a later phase brings, said when it is asked for. */
+/** What asking for first person says in a style drawn in 2D. */
 export const FPV_2D_NOTE = "First-person view is available in the 3D styles.";
 /**
  * How long a player stands still on the platform it stepped onto before

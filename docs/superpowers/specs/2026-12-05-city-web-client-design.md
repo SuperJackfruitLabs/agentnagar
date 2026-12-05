@@ -197,18 +197,19 @@ gate, so the work went on.
 | W7 | The pixel-art pack | `w7-notes.md`, `w7-tests.md` |
 | W8 | Each style's code loaded with it; the build's licence, notices and version; the CI job; `tools/measure.mjs`; `city/web/README.md`; a clean build from a fresh clone | `w8-notes.md` |
 
-Section 1's targets, measured on the built site after W8 with
+Section 1's targets, measured on the built site of the fully merged branch,
+with nothing else running, with
 `city/web/tools/measure.mjs` on the same laptop (Apple M1, Chrome 158, 2,560 ×
 1,426 pixels drawn), each style started on its own:
 
 | Style | Download before the first frame, brotli (target 6 MB) | First frame, slowest of five cold loads (target 3 s) | fps, crowd 60 (target 55) |
 |---|---|---|---|
-| Voxel | 1.52 MB | 1.18 s | 59.8 |
-| Low-poly tropical | 1.81 MB | 1.20 s | 59.7 |
-| Cel-shaded anime | 2.88 MB | 1.36 s | 58.6 |
-| Neon noir | 3.20 MB | 1.33 s | 59.1 |
-| Solarpunk | 2.93 MB | 1.31 s | 60 |
-| Pixel art | 1.85 MB | 1.50 s | 60 |
+| Voxel | 1.52 MB | 1.08 s | 59.9 |
+| Low-poly tropical | 1.81 MB | 1.08 s | 59.7 |
+| Cel-shaded anime | 2.88 MB | 1.21 s | 59.9 |
+| Neon noir | 3.20 MB | 1.23 s | 60 |
+| Solarpunk | 2.93 MB | 1.23 s | 59.9 |
+| Pixel art | 1.85 MB | 1.40 s | 60 |
 
 All three targets are met in every style; a static folder needs nothing from its host.
 

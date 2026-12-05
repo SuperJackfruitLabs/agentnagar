@@ -229,16 +229,20 @@ of 2):
 | Frames a second, public view, crowd of 60 | 41.5 (voxel) | 55 or more |
 | Needs from the host | two isolation headers, eight threads | nothing |
 
-Measured 2026-12-06 with `tools/measure.mjs` on the built site, the public view (`as=none`), each style started on its own (details in [`evidence/w8-notes.md`](evidence/w8-notes.md)):
+Measured 2026-12-06 with `tools/measure.mjs` on the built site of the fully merged client, with nothing else running on the laptop: the public view (`as=none`), each style started on its own. An earlier run, before the last merges and with other work on the machine, is in [`evidence/w8-notes.md`](evidence/w8-notes.md).
 
-| Style | Baseline fps | Files | As sent | gzip -9 | **brotli -q 9** | Other styles' files | First frame, five cold loads (ms) | **fps, crowd 60** | fps, afternoon crowd 240 | Budgets |
+| Style | Baseline fps | Files | As sent | gzip -9 | **brotli -q 9** | Other styles' files | First frame, five cold loads: median, slowest (ms) | **fps, crowd 60** | fps, afternoon crowd 240 | Budgets |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Voxel | 60 | 104 | 9.11 MB | 1.93 MB | **1.52 MB** | none | 1,036, 1,051, 1,066, 1,145, 1,177 | **59.8** | 60 | all three met |
-| Low-poly tropical | 60 | 98 | 8.47 MB | 2.16 MB | **1.81 MB** | none | 1,139, 1,183, 1,187, 1,195, 1,204 | **59.7** | 60 | all three met |
-| Cel-shaded anime | 60 | 111 | 10.35 MB | 3.21 MB | **2.88 MB** | none | 1,262, 1,279, 1,296, 1,341, 1,357 | **58.6** | 60.1 | all three met |
-| Neon noir | 60 | 113 | 11.12 MB | 3.59 MB | **3.20 MB** | none | 1,298, 1,300, 1,308, 1,318, 1,328 | **59.1** | 60 | all three met |
-| Solarpunk | 60 | 113 | 9.90 MB | 3.26 MB | **2.93 MB** | none | 1,276, 1,284, 1,295, 1,307, 1,310 | **60** | 60 | all three met |
-| Pixel art | 60 | 322 | 5.25 MB | 2.05 MB | **1.85 MB** | none | 1,382, 1,432, 1,445, 1,460, 1,495 | **60** | 60 | all three met |
+| Voxel | 60 | 104 | 9.11 MB | 1.93 MB | **1.52 MB** | none | 1,070, 1,075 | **59.9** | 60 | all three met |
+| Low-poly tropical | 60 | 98 | 8.47 MB | 2.16 MB | **1.81 MB** | none | 1,067, 1,076 | **59.7** | 60 | all three met |
+| Cel-shaded anime | 60 | 111 | 10.35 MB | 3.21 MB | **2.88 MB** | none | 1,190, 1,212 | **59.9** | 60 | all three met |
+| Neon noir | 60 | 113 | 11.12 MB | 3.59 MB | **3.20 MB** | none | 1,207, 1,226 | **60** | 60 | all three met |
+| Solarpunk | 60 | 113 | 9.90 MB | 3.26 MB | **2.93 MB** | none | 1,194, 1,226 | **59.9** | 60 | all three met |
+| Pixel art | 60 | 322 | 5.26 MB | 2.06 MB | **1.85 MB** | none | 1,376, 1,397 | **60** | 60 | all three met |
+
+Every style also reads the other five styles' `style.json` at the start (the
+style picker and the skins need them); no other file of another style is
+fetched.
 
 The frame rate is the display's own 60 Hz in every run: these figures say the
 client keeps up, not how much it has in hand. The server and browser were on the
@@ -249,7 +253,10 @@ same machine, so there is no network delay in the first-frame times.
 The design allows three kinds of difference; each phase's notes give the
 detail.
 
-**The renderer (WebGL, not Forward+).** No ambient occlusion and no glow pass;
+**The renderer (WebGL, not Forward+).** No ambient occlusion; no screen-space
+reflections, so neon noir's wet paving shows gloss and lamp streaks but not
+the lit windows mirrored in it; glow fitted to the Godot captures where a
+style has it (anime and neon noir), and none in voxel and low-poly;
 one shadow map fitted to the view where Godot splits four ways; the sky's
 reflection worked out rather than sampled; lamps sorted into a grid of cells
 (at most twelve to a cell) where Forward+ clusters them; the near plane moves
@@ -296,15 +303,27 @@ from):
 - **Live mode** of the station computer (by design), and any room server.
 - **Not checked on any machine but one laptop**: no phone, no other browser,
   no other GPU. The design names phones as the risk to the targets.
-- **The pointer lock** in a window in front, and a tap on a seat on a touch
-  screen, were not checked.
-- **Captures not taken**: the plaque, kiosk and shelves; the open overlay;
-  the map in six skins; the map's controller and touch passes; low graphics
-  quality and calm mode in the 3D styles.
-- **Not measured**: the frame rate with the map open; the GPU's own time a
-  frame; the Godot web package's walking speed and camera lag.
+- **The pointer lock** in a window in front, a tap on a seat on a touch
+  screen, a hardware controller and a screen reader were not checked: the
+  controller and touch passes used synthetic input, and only the pages'
+  semantics were read.
+- **The Godot desktop client was not run** on the laptop this was built on.
+  Desktop references are the repository's captures, which are older than the
+  client in places; the Godot web package v0.0.4 is the reference for what
+  stands where.
+- **Captures not taken**: low graphics quality and calm mode in the 3D
+  styles; the station computer at its fixed sizes (800 × 900, and Godot's
+  14 px terminal).
+- **Not measured**: the GPU's own time a frame; the Godot web package's
+  walking speed and camera lag.
 - **Some Godot tests are not ported**, each listed with its reason in the
-  phases' `w*-tests.md`.
+  phases' `w*-tests.md`. Those that leave something of this client unheld:
+  pixel art is not in the collision audit (its 2D solids are not ported);
+  the station computer's tests of a player the core walks to a desk, moves or
+  releases stand a watcher there by hand or are not ported; one ride test
+  counts the view's follow of the tram from the frame it starts; one sample
+  point of pixel art's map plan is left out.
+- **The CI job has not run on a runner**: each of its steps was run by hand.
 - **The single long frame** (35 to 70 ms) seen once in some 20 s runs since W1
   is unexplained.
 - **The models and pictures** are fetched as separate files (83 to 300 a

@@ -8,9 +8,8 @@
 // streets and opens umbrellas.
 //
 // The line pass is the first person's too in Godot (set_fpv); here it is
-// the viewport's, whichever camera draws. The player's marker (a vermilion
-// ring round the local player's feet) comes with the player, in a later
-// phase.
+// the viewport's, whichever camera draws. The player's marker is a
+// vermilion ring round the local player's feet.
 
 import * as PlayerMarker from "../../core/player_marker";
 import type { Material, Mesh, Object3D } from "three";

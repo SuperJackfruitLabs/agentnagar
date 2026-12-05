@@ -4,8 +4,8 @@
 // interiors. The district is assembled from the kit in assets/, generated
 // by city/tools/styles/lowpoly; Pack3D does the rest from style.json.
 //
-// The player's marker (a jackfruit-yellow ring round the local player's
-// feet) comes with the player, in a later phase.
+// The player's marker is a jackfruit-yellow ring round the local player's
+// feet.
 
 import type { Object3D } from "three";
 import { colourHtml } from "../../core/gd";

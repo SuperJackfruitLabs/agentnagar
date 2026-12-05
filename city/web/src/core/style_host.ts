@@ -11,9 +11,6 @@
 // whose code is its own file of the build), and a pack's code, style.json
 // and files are fetched before it is activated (`prepare`); `activate` is
 // then the same one step it is in Godot.
-//
-// Not carried over yet: first person and the look settings' first-person
-// half (W3).
 
 import { Group } from "three";
 import type { WebGLRenderer } from "three";

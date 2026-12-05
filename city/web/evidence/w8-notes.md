@@ -246,18 +246,42 @@ phase's "not done" that a later phase built is left out).
   window, where it is never granted (W3).
 - The Godot desktop client was never run; every desktop reference is a
   picture in the repository, older than the client in places (W1, W2).
-- Captures not taken: the plaque, kiosk and shelves, the open overlay, the
-  map in six skins and its controller and touch passes, a phone-sized
-  map (W5); low graphics quality and calm mode in the 3D styles (W2); the
-  computer's fixed sizes at 800 × 900 and Godot's 14 px terminal (W6b).
-- In Chrome: the map's zoom, pan, filter, Go, read from the list and close by
-  keyboard (W5).
-- Not measured: the frame rate with the map open; the GPU's own time a frame
-  (only the page's work is timed); the Godot web package's walking speed and
-  camera lag (W3).
+- Captures not taken: low graphics quality and calm mode in the 3D styles
+  (W2); the computer's fixed sizes at 800 × 900 and Godot's 14 px terminal
+  (W6b).
+- Not measured: the GPU's own time a frame (only the page's work is timed);
+  the Godot web package's walking speed and camera lag (W3).
+- Godot tests that leave something of this client unheld: pixel art is not in
+  the collision audit, its 2D solids not being ported (W3); the station
+  computer's tests of a player the core walks to a desk, moves or releases
+  stand a watcher there by hand or are not ported (W6b); one ride test counts
+  the view's follow of the tram from the frame it starts (W3); one sample
+  point of pixel art's map plan is left out (W5).
 - The single long frame (35 to 70 ms) once in some 20 s runs since W1: its
   cause was not found.
 - The CI job has not run on a runner.
+
+## After the last merges
+
+The map's phase finished after these notes were first written (its captures,
+its controller and touch passes and its measurements are in `w5-notes.md`),
+and the list above was brought up to date then. The whole client was measured
+once more with `tools/measure.mjs` on the fully merged branch, with nothing
+else running on the laptop; every baseline was 60:
+
+| Style | brotli | First frame, median and slowest of five cold loads | fps crowd 60 | fps afternoon 240 |
+|---|---|---|---|---|
+| voxel | 1.52 MB | 1.07 s, 1.08 s | 59.9 | 60 |
+| low-poly | 1.81 MB | 1.07 s, 1.08 s | 59.7 | 60 |
+| anime | 2.88 MB | 1.19 s, 1.21 s | 59.9 | 60 |
+| neon noir | 3.20 MB | 1.21 s, 1.23 s | 60 | 60 |
+| solarpunk | 2.93 MB | 1.19 s, 1.23 s | 59.9 | 60 |
+| pixel art | 1.85 MB | 1.38 s, 1.40 s | 60 | 60 |
+
+On that tree `npm run typecheck`, the tests (85 files, 839 tests) and
+`npm run build` pass. The test "board events stay cheap with many cards"
+holds the middle event to its budget where Godot holds the worst: it failed
+twice on a busy machine on a single slow event.
 
 ## Tests
 
