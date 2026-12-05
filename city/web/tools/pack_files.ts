@@ -40,6 +40,7 @@ export const ROOTS: Record<string, string> = {
   glyphs: join(CITY, "godot", "core", "ui", "glyphs"),
   map: join(CITY, "godot", "core", "map", "icons"),
   wasm: join(web, "wasm"),
+  sample_station: join(CITY, "godot", "sample_station"),
 };
 
 /** The file types the page may be served from those folders. */
@@ -53,7 +54,29 @@ export const SERVED: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".wasm": "application/wasm",
+  ".cast": "text/plain; charset=utf-8",
+  ".patch": "text/plain; charset=utf-8",
+  ".toml": "text/plain; charset=utf-8",
+  ".rs": "text/plain; charset=utf-8",
 };
+
+/**
+ * The sample station's recording (core/station/sample_source.ts's
+ * RECORDING_FILES, which a test holds this to): the station computer reads
+ * it the first time a computer opens, with every workspace file its
+ * `files.json` lists. Not its `tools/` or `README.md`.
+ */
+export const RECORDING_FILES = ["station.json", "health.json", "files.json", "changeset.json", "diff.patch", "logs.txt", "terminal.cast", "chat.json", "work.json"];
+
+/** The workspace files the recording's `files.json` lists, by their paths under `files/`. */
+export function recordingWorkspace(): string[] {
+  const listings = JSON.parse(readFileSync(join(ROOTS.sample_station, "files.json"), "utf8")) as Record<string, { path: string; type: string }[]>;
+  return Object.values(listings)
+    .flat()
+    .filter((e) => e.type === "file")
+    .map((e) => `files/${e.path}`)
+    .sort();
+}
 
 /**
  * The weather glyphs the HUD shows, and the controller's buttons the
@@ -134,5 +157,8 @@ export function siteFiles(): [string, string][] {
     add("map", icon);
   }
   add("wasm", "city_web.wasm");
+  for (const name of [...RECORDING_FILES, ...recordingWorkspace()]) {
+    add("sample_station", name);
+  }
   return [...out].sort((a, b) => (a[0] < b[0] ? -1 : 1));
 }

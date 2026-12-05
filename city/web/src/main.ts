@@ -15,9 +15,10 @@
 // Not here yet, each with the phase that brings it: walking, first person
 // and what the player does (W3: the player controller attaches at
 // `attachPlayer`, and the HUD's prompt and hints are ready for it; a read
-// the core confirms opens its overlay through `onReadBegan`); the station
-// computer (W6). An option or a key that asks for one of them says so on
-// screen.
+// the core confirms opens its overlay through `onReadBegan`). An option or
+// a key that asks for it says so on screen. The station computer opens on
+// the sample station, whose recording is fetched the first time a computer
+// opens.
 
 import "./core/ui/ui.css";
 import { CustomToneMapping, PCFShadowMap, SRGBColorSpace, Scene, WebGLRenderer } from "three";
@@ -37,7 +38,12 @@ import { MapTheme } from "./core/map/map_theme";
 import { NavQuery } from "./core/nav_query";
 import * as CityPaths from "./core/paths";
 import { SceneModel } from "./core/scene_model";
+import { ComputerScreen } from "./core/station/computer_screen";
+import type { Desk } from "./core/station/computer_screen";
 import { StationMonitor, usersByTarget } from "./core/station/monitor";
+import { SampleSource, TimerClock, loadSampleFiles } from "./core/station/sample_source";
+import { DESKTOP_ONLY_NOTE } from "./core/station/source";
+import type { StationSource } from "./core/station/source";
 import { StyleHost } from "./core/style_host";
 import { TramTimes } from "./core/tram_times";
 import { DevPanel } from "./core/ui/dev_panel";
@@ -73,7 +79,8 @@ const FLIGHT_S = 1.2;
 const MAP_FLIGHT_S = 0.6;
 /** What a later phase brings, said when it is asked for. */
 const FIRST_PERSON_LATER = "First person is not in this build yet.";
-const STATION_LATER = "The station computer is not in this build yet.";
+/** What "Look at screen" says where the player may not watch. */
+const WATCH_REFUSED = "You can't see this screen.";
 
 /**
  * The player, as far as this phase needs one: who joined, how, and in what
@@ -99,7 +106,32 @@ export class Main {
   model = new SceneModel();
   motion = new Motion();
   host = new StyleHost();
+  /** The station computer while it is open, else null. */
+  computer: ComputerScreen | null = null;
+  /** What every workstation's screen shows in the city: idle, in use, or the player's own computer (see StationMonitor). */
   monitor = new StationMonitor();
+  /**
+   * Where the station computer's stations come from, as last chosen
+   * (main.gd's `station_source`): Sample station, made once and kept so it
+   * remembers what the player did to it; null until its recording is in.
+   */
+  stationSourceNow: StationSource | null = null;
+  /**
+   * Reads a file of the sample station's recording, by its path in the
+   * Godot project (`sample_station/station.json`): fetched from beside the
+   * page, never before the first computer opens. Tests give their own.
+   */
+  readStationFile: (path: string) => Promise<Uint8Array | null> = async (path) => {
+    try {
+      const r = await fetch(CityPaths.base() + path);
+      return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    } catch {
+      return null;
+    }
+  };
+  /** How long the recording took to come, in milliseconds, and how many bytes it was (-1 until it has). */
+  stationLoadMs = -1;
+  stationLoadBytes = -1;
   settings: Settings;
   glyphs = new InputGlyphs();
   readonly stack: ScreenStack;
@@ -147,6 +179,12 @@ export class Main {
   private lastDrawn = 0;
   private frames = 0;
   private wheel = 0;
+  /** The view the computer's backdrop replaced (see StylePack.settleView). */
+  private viewBeforeComputer: unknown = null;
+  /** Watch mode's hold: where the watcher stood and who sat at the desk watched, as it opened; {} when not watching. */
+  private watching: Dict = {};
+  /** The last projection observed, for who sits at a desk. */
+  private lastProjection: Dict = {};
   /** The player that left on Quit to title, still walking out; joining waits for them to go. */
   private departing = "";
   private joinWaiting = false;
@@ -599,8 +637,10 @@ export class Main {
     screen.settings = this.settings;
     screen.startPage = page;
     screen.open_look.connect(() => this.openLook());
-    screen.disconnect_requested.connect(() => this.hud.notify(STATION_LATER));
-    screen.console_requested.connect(() => this.hud.notify(STATION_LATER));
+    // Disconnect and the console are live mode's, which signs in only in
+    // the desktop app: the web says so, as the Godot client's web package does.
+    screen.disconnect_requested.connect(() => this.hud.notify(DESKTOP_ONLY_NOTE));
+    screen.console_requested.connect(() => this.hud.notify(DESKTOP_ONLY_NOTE));
     this.stack.push(screen);
     return screen;
   }
@@ -900,6 +940,33 @@ export class Main {
   playerIntent(_intent: string, _at: Vec2 | null = null, _room = ""): void {}
 
   /**
+   * The desk a use or "Look at screen" target is (InteractionController's
+   * `desk_of`): {target, kind, binding}, the binding a placement's own
+   * from the manifest ({} for a hot desk).
+   */
+  deskOf(target: Dict): Desk {
+    const id = String(target.target ?? "");
+    let binding: Dict = {};
+    if (target.type === "placement") {
+      for (const d of this.manifest.city?.districts ?? []) {
+        for (const p of d.placements ?? []) {
+          if (p.id === id && p.binding !== null && typeof p.binding === "object") {
+            binding = p.binding;
+          }
+        }
+      }
+    }
+    return { target: id, kind: String(target.kind ?? ""), binding };
+  }
+
+  /**
+   * The player stands up from the computer (Player.stop_using, then
+   * InteractionController.offer_reopen for `target`): the player
+   * controller's, from W3, which sends StopUsing through its own path.
+   */
+  stopUsingAt(_target: string): void {}
+
+  /**
    * Watches `v`'s view in the style shown now, without rebuilding it: the
    * title's public view and the player's own differ only by the player.
    */
@@ -964,6 +1031,7 @@ export class Main {
     this.player.view = Main.ownView(own, this.player.id);
     this.player.aboard = (own.aboard ?? []).some((v: Dict) => v.id === this.player.id);
     this.hud.setPlayer(Main.playerStatus(this.player.view, this.player.aboard), this.player.observer);
+    this.followWatch(own);
     const present = this.player.view.pos !== null && this.player.view.pos !== undefined && !this.player.aboard;
     if (this.flyWaiting && present) {
       this.flyWaiting = false;
@@ -1260,8 +1328,9 @@ export class Main {
   }
 
   private observe(p: Dict): void {
+    this.lastProjection = p;
     this.trams.observe(p);
-    this.monitor.occupy(new Set(usersByTarget(p).keys()));
+    this.monitor.occupy(Main.occupiedDesks(p));
     this.observePlayer(p);
     this.showStatus(Math.trunc(Number(p.tick ?? 0)));
   }
@@ -1404,6 +1473,7 @@ export class Main {
       this.due = null;
     }
     this.host.tickFrame(this.shownTime(), this.motion, this.driver.paused ? 0.0 : this.driver.speed, delta);
+    this.showScreens(delta);
     this.stack.process(delta);
     this.trams.speed = this.driver.paused ? 0.0 : this.driver.speed;
     if (this.host.pack !== null && (this.router.looking.x !== 0 || this.router.looking.y !== 0)) {
@@ -1431,6 +1501,219 @@ export class Main {
   /** The room occupant `id` is in, or null. */
   private roomOf(id: string): string | null {
     return id === "" ? null : (this.model.occupants.get(id)?.room ?? null);
+  }
+
+  // ---- The station computer ----
+
+  /**
+   * The station computer's source: Sample station, made once and kept
+   * (main.gd's `_station_source`; live mode is the desktop app's). A page
+   * cannot read the recording as it goes, so the first call fetches it and
+   * answers null until it is in; `stationSourceReady` waits for it.
+   */
+  stationSource(): StationSource | null {
+    if (this.stationSourceNow === null) {
+      void this.stationSourceReady();
+    }
+    return this.stationSourceNow;
+  }
+
+  private sampleLoading: Promise<StationSource> | null = null;
+
+  /** The station computer's source once its recording is in: fetched the first time it is asked for. */
+  stationSourceReady(): Promise<StationSource> {
+    if (this.sampleLoading === null) {
+      const began = typeof performance !== "undefined" ? performance.now() : 0;
+      let bytes = 0;
+      this.sampleLoading = loadSampleFiles(async (path) => {
+        const got = await this.readStationFile(path);
+        bytes += got?.length ?? 0;
+        return got;
+      }).then((files) => {
+        this.stationLoadMs = (typeof performance !== "undefined" ? performance.now() : 0) - began;
+        this.stationLoadBytes = bytes;
+        this.stationSourceNow = new SampleSource(files, new TimerClock());
+        return this.stationSourceNow;
+      });
+    }
+    return this.sampleLoading;
+  }
+
+  /**
+   * The core confirmed the player using a workstation's computer: the
+   * camera settles behind the chair and the computer opens.
+   */
+  onUseBegan(target: Dict, capability: string): void {
+    if (capability !== "use" || target.kind !== "workstation" || this.computerOpen()) {
+      return;
+    }
+    const chair = Main.chairOf(target);
+    this.viewBeforeComputer = this.host.pack !== null ? this.host.pack.settleView(chair.pos, chair.facing) : null;
+    this.openComputer(target, false);
+  }
+
+  /**
+   * The using ended without the computer's Stand up: the core released or
+   * moved the player (or it switched to sitting). The computer closes and
+   * sends nothing more.
+   */
+  onUseEnded(target: Dict): void {
+    if (this.computerOpen() && this.computer !== null && !this.computer.watch && this.computer.desk.target === String(target.target ?? "")) {
+      this.stack.remove(this.computer);
+    }
+  }
+
+  /**
+   * "Look at screen": the computer in watch mode, where the source allows
+   * it (see mayWatch). The prompt offers it nowhere else, so the refusal is
+   * for a target chosen before the source changed.
+   */
+  onWatchRequested(target: Dict): void {
+    if (this.computerOpen()) {
+      return;
+    }
+    const desk = this.deskOf(target);
+    if (!this.mayWatch(target)) {
+      this.hud.notify(WATCH_REFUSED);
+      return;
+    }
+    this.openComputer(target, true);
+    this.watching = { at: JSON.stringify(this.player.view.pos ?? null), desk: desk.target, occupant: String(Main.occupantAt(this.lastProjection, desk.target).id ?? "") };
+  }
+
+  /**
+   * Whether the player may look at the screen of `target`'s desk: in sample
+   * mode only where an agent sits (and live only at a desk bound to a
+   * station the player's source can see: ComputerScreen.mayWatch). The
+   * interaction controller asks it before offering "Look at screen". Before
+   * the recording is in, the sample's rule holds: it needs no source.
+   */
+  mayWatch(target: Dict): boolean {
+    const desk = this.deskOf(target);
+    const agentSits = StylePack.occupantKey(Main.occupantAt(this.lastProjection, desk.target)).endsWith("Agent");
+    return ComputerScreen.mayWatch(desk, this.stationSourceNow, agentSits);
+  }
+
+  /**
+   * Watch mode ends by itself, each projection: when the watcher is no
+   * longer where it stood (it walked or was moved), or the one it watched
+   * no longer sits at the desk.
+   */
+  private followWatch(own: Dict): void {
+    if (Object.keys(this.watching).length === 0 || !this.computerOpen() || this.computer === null || !this.computer.watch) {
+      return;
+    }
+    const occupant = String(Main.occupantAt(own, this.watching.desk).id ?? "");
+    const present = this.player.view.pos !== null && this.player.view.pos !== undefined && !this.player.aboard;
+    if (!present || JSON.stringify(this.player.view.pos ?? null) !== this.watching.at || occupant !== this.watching.occupant) {
+      this.stack.remove(this.computer);
+    }
+  }
+
+  /** Opens the station computer on `target`'s desk, to use or to watch. */
+  openComputer(target: Dict, watch: boolean): ComputerScreen {
+    const computer = new ComputerScreen();
+    this.computer = computer;
+    computer.settings = this.settings;
+    computer.glyphs = this.glyphs;
+    computer.module = this.driver.module;
+    computer.desk = this.deskOf(target);
+    computer.watch = watch;
+    computer.left.connect(() => this.onComputerLeft(computer));
+    computer.settings_requested.connect((page) => this.openSettings(page));
+    // Signing in and Disconnect are live mode's: the desktop app's.
+    computer.sign_in_requested.connect(() => computer.showStationNote(DESKTOP_ONLY_NOTE));
+    computer.disconnect_requested.connect(() => computer.showStationNote(DESKTOP_ONLY_NOTE));
+    computer.closed.connect(() => this.onComputerClosed(computer));
+    this.stack.push(computer);
+    const source = this.stationSource();
+    if (source !== null) {
+      computer.open(computer.desk, source, watch);
+    } else {
+      // "Starting…" while the recording comes; the computer opens on it if
+      // it is still open by then.
+      void this.stationSourceReady().then((ready) => {
+        if (this.computer === computer && this.computerOpen()) {
+          computer.open(computer.desk, ready, watch);
+        }
+      });
+    }
+    this.monitor.computer = computer;
+    return computer;
+  }
+
+  /**
+   * The player left the computer: using it, that is standing up, sent
+   * through the normal path; watching sent nothing to begin with.
+   */
+  private onComputerLeft(screen: ComputerScreen): void {
+    if (!screen.watch) {
+      this.stopUsingAt(String(screen.desk.target ?? ""));
+    }
+  }
+
+  /** However the computer closed, the camera goes back. */
+  private onComputerClosed(screen: ComputerScreen): void {
+    if (screen !== this.computer) {
+      return;
+    }
+    this.watching = {};
+    if (this.host.pack !== null && this.viewBeforeComputer !== null) {
+      this.host.pack.restoreView(this.viewBeforeComputer);
+    }
+    this.viewBeforeComputer = null;
+    this.computer = null;
+    this.monitor.computer = null;
+  }
+
+  /**
+   * The seats and placements someone sits at or uses in `projection`, as a
+   * set: every screen shows in use there and idle elsewhere. A seat taken
+   * by someone still walking to it is not in use yet.
+   */
+  static occupiedDesks(projection: Dict): Set<string> {
+    return new Set(usersByTarget(projection).keys());
+  }
+
+  /** Who sits at, or uses, `target` in `projection` (their view), or {} (InteractionController.occupant_at). */
+  static occupantAt(projection: Dict, target: string): Dict {
+    return usersByTarget(projection).get(target) ?? {};
+  }
+
+  /**
+   * The workstations' screens for the frame, on the pack shown now: the
+   * player's own computer fed to its desk while seated there or watching
+   * close by (StationMonitor). Where the player stands is their own view's
+   * place (main.gd's `_you`, which the player's and the map's phases carry).
+   */
+  private showScreens(delta: number): void {
+    if (this.monitor.pack !== this.host.pack) {
+      this.monitor.setPack(this.host.pack);
+    }
+    const pos = this.player.view.pos;
+    this.monitor.viewerAt = pos !== null && pos !== undefined && !this.player.aboard ? Motion.point(pos).mul(0.01) : null;
+    this.monitor.advance(delta);
+  }
+
+  computerOpen(): boolean {
+    return this.computer !== null && this.stack.screens.includes(this.computer);
+  }
+
+  /**
+   * Where the chair is (cm) and the way its sitter faces (degrees clockwise
+   * from north), from a workstation target (see Interact.in_use).
+   */
+  static chairOf(target: Dict): { pos: Vec2; facing: number } {
+    let facing = 0;
+    for (const a of target.thing?.anchors ?? []) {
+      if (a.type === "sit") {
+        facing = Math.trunc(Number(a.facing ?? 0));
+        break;
+      }
+    }
+    const at = target.pos;
+    const pos = at instanceof Vec2 ? at : at !== null && typeof at === "object" ? new Vec2(Number(at.x ?? 0), Number(at.z ?? at.y ?? 0)) : new Vec2(0, 0);
+    return { pos, facing };
   }
 
   // ---- The page ----
@@ -1589,6 +1872,16 @@ export class Main {
         device: this.glyphs.device,
         worldEnabled: this.router.worldEnabled,
         skin: this.ui.spec.colours?.panel ?? "",
+      },
+      station: {
+        open: this.computerOpen(),
+        state: this.computer?.state ?? "",
+        app: this.computer?.app?.appName ?? "",
+        loadMs: Math.round(this.stationLoadMs),
+        loadBytes: this.stationLoadBytes,
+        screens: this.host.pack !== null ? Object.fromEntries([...this.host.pack.screens].map(([id, shown]) => [id, shown.state])) : {},
+        renders: this.monitor.renders,
+        paintMs: Math.round(this.monitor.paintMs * 100) / 100,
       },
     };
   }
