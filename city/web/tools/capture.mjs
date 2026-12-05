@@ -29,7 +29,11 @@
 //                         taps, clicks, waits and screenshots, each logged
 //                         with the interface's state after it (`steps`);
 //                         a key held (`down`, then `up`) and the mouse
-//                         moved (`move`: [x, y], over `by` steps)
+//                         moved (`move`: [x, y], over `by` steps); a click
+//                         or tap on a ground point (`clickGround`,
+//                         `tapGround`: [x, z] in cm); a wait for a condition
+//                         (`until`: JS, `timeout`); and `log` (JS) run after
+//                         any step
 //     --pad               give the page a synthetic standard controller
 //                         (navigator.getGamepads), which --steps presses
 //     --touch             emulate a touch screen (and a phone's metrics
@@ -250,6 +254,27 @@ if (stepsFile !== "") {
     } else if (step.tap || step.click) {
       const [x, y] = step.tap ?? step.click;
       await press(x, y, Boolean(step.tap));
+    } else if (step.tapGround || step.clickGround) {
+      // A click (or a tap) where a ground point (cm) is on screen now.
+      const [gx, gz] = step.tapGround ?? step.clickGround;
+      const at = JSON.parse((await evaluate(`JSON.stringify(window.city.host.pack.screenAt({ x: ${gx}, y: ${gz} }))`)) ?? "null");
+      if (at === null) {
+        steps.push({ ...step, missing: true });
+        continue;
+      }
+      step.at = [Math.round(at.x), Math.round(at.y)];
+      await press(at.x, at.y, Boolean(step.tapGround));
+    } else if (step.until) {
+      // Waits until `until` (JS) is true in the page, for at most `timeout` ms.
+      const end = Date.now() + Number(step.timeout ?? 30000);
+      step.met = false;
+      while (Date.now() < end) {
+        if (await evaluate(String(step.until))) {
+          step.met = true;
+          break;
+        }
+        await sleep(100);
+      }
     } else if (step.tapOn || step.clickOn) {
       const at = JSON.parse(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(step.tapOn || step.clickOn)}); if (!e) return "null"; e.scrollIntoView({ block: "center", inline: "center" }); const r = e.getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()`));
       if (at === null) {
@@ -280,6 +305,10 @@ if (stepsFile !== "") {
     if (step.shot) {
       const s = await send("Page.captureScreenshot", { format: "png" });
       writeFileSync(String(step.shot), Buffer.from(s.result.data, "base64"));
+    }
+    if (step.log) {
+      // What the page says of the player after the step, as `log` asks.
+      step.logged = await evaluate(String(step.log));
     }
     steps.push({ ...step, after: JSON.parse((await uiState()) ?? "null") });
   }
