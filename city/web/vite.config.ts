@@ -66,7 +66,20 @@ export default defineConfig({
   plugins: [cityFiles()],
   build: {
     target: "es2022",
+    // The client, Three.js and the shared code are one file; each style's
+    // own code is another, loaded when that style is first shown
+    // (main.ts registers each pack behind a dynamic import).
     chunkSizeWarningLimit: 1200,
+    rolldownOptions: {
+      output: {
+        // A style's file is named after its folder (style-voxel-<hash>.js),
+        // so a list of what a page fetched says which style each came from.
+        chunkFileNames: (chunk) => {
+          const style = /styles\/([a-z_]+)\/pack\.ts$/.exec(chunk.facadeModuleId ?? "");
+          return style !== null ? `assets/style-${style[1]}-[hash].js` : "assets/[name]-[hash].js";
+        },
+      },
+    },
   },
   server: {
     port: 5273,

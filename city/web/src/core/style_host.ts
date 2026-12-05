@@ -7,9 +7,10 @@
 //
 // Godot scans the styles folder and loads a pack when it is asked for. A
 // page cannot list a folder or wait inside a call, so the packs this build
-// has are registered by name (`register`), and a pack's style.json and
-// files are fetched before it is activated (`prepare`); `activate` is then
-// the same one step it is in Godot.
+// has are registered by name (`register`, or `registerLoader` for a pack
+// whose code is its own file of the build), and a pack's code, style.json
+// and files are fetched before it is activated (`prepare`); `activate` is
+// then the same one step it is in Godot.
 //
 // Not carried over yet: first person and the look settings' first-person
 // half (W3).
@@ -35,7 +36,10 @@ export const DAY_EASE_MAX = 30.0;
 export const RAIN_EASE = 0.5;
 
 interface Registered {
-  make: () => StylePack;
+  /** Builds the pack; null until its code is loaded (`registerLoader`). */
+  make: (() => StylePack) | null;
+  /** Loads the pack's code, for a pack registered by `registerLoader`. */
+  load: (() => Promise<() => StylePack>) | null;
   style: Dict | null;
   assets: Assets | null;
 }
@@ -124,7 +128,17 @@ export class StyleHost extends Group {
    * this build can show; `make` builds its StylePack.
    */
   register(dir: string, make: () => StylePack): void {
-    this.registered.set(dir, { make, style: null, assets: null });
+    this.registered.set(dir, { make, load: null, style: null, assets: null });
+  }
+
+  /**
+   * As `register`, with the pack's code loaded only when the pack is first
+   * prepared: `load` (a dynamic import) gives what builds it. A page that
+   * starts in one style downloads no other style's code until it is asked
+   * for.
+   */
+  registerLoader(dir: string, load: () => Promise<() => StylePack>): void {
+    this.registered.set(dir, { make: null, load, style: null, assets: null });
   }
 
   /**
@@ -192,6 +206,16 @@ export class StyleHost extends Group {
     if (r === undefined || r.style === null) {
       return new Map();
     }
+    if (r.make === null && r.load !== null) {
+      try {
+        r.make = await r.load();
+      } catch (e) {
+        return new Map([[`${dir} (the style's code)`, e instanceof Error ? e.message : String(e)]]);
+      }
+    }
+    if (r.make === null) {
+      return new Map();
+    }
     if (r.assets === null) {
       r.assets = Assets.overHttp(`${this.stylesUrl}/${dir}`);
     }
@@ -226,6 +250,9 @@ export class StyleHost extends Group {
     }
     if (r.style === null) {
       return this.fail(`${dir} has no readable style.json`);
+    }
+    if (r.make === null) {
+      return this.fail(`${dir}'s code is not loaded (StyleHost.prepare loads it)`);
     }
     const next = r.make();
     next.packDir = dir;
