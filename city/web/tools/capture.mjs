@@ -34,6 +34,8 @@
 //                         (navigator.getGamepads), which --steps presses
 //     --touch             emulate a touch screen (and a phone's metrics
 //                         with --size): taps are touches
+//                         (steps also take "type": text typed key by key,
+//                         and "wheelOn": a selector with "deltaY")
 //     --skin=DIR          once settled, skin the interface with the `ui`
 //                         block of city/godot/styles/DIR/style.json, for a
 //                         style whose pack this build does not draw
@@ -211,6 +213,8 @@ const KEYS = {
   ArrowUp: [38, "ArrowUp"], ArrowDown: [40, "ArrowDown"], ArrowLeft: [37, "ArrowLeft"], ArrowRight: [39, "ArrowRight"],
   PageUp: [33, "PageUp"], PageDown: [34, "PageDown"], F3: [114, "F3"], Period: [190, "."], Equal: [187, "="], Minus: [189, "-"],
 };
+// The station computer's own keys: F10 leaves it, Home and End move in a field.
+Object.assign(KEYS, { F10: [121, "F10"], Home: [36, "Home"], End: [35, "End"], Delete: [46, "Delete"] });
 /** A key named in a step ("KeyQ", "ArrowDown", "F3") as the page's code, key and virtual key code. */
 const keyOf = (code) => {
   if (KEYS[code]) return { code, vk: KEYS[code][0], key: KEYS[code][1] };
@@ -248,7 +252,8 @@ if (stepsFile !== "") {
     } else if (step.pad) {
       const i = PAD[step.pad];
       await evaluate(`(() => { const b = window.__pad.buttons[${i}]; b.pressed = true; b.value = 1; window.__pad.timestamp = performance.now(); })()`);
-      await sleep(120);
+      // A button held ("hold": milliseconds), or pressed.
+      await sleep(Number(step.hold ?? 120));
       await evaluate(`(() => { const b = window.__pad.buttons[${i}]; b.pressed = false; b.value = 0; window.__pad.timestamp = performance.now(); })()`);
     } else if (step.axis) {
       await evaluate(`(() => { window.__pad.axes[${step.axis[0]}] = ${step.axis[1]}; window.__pad.timestamp = performance.now(); })()`);
@@ -264,6 +269,22 @@ if (stepsFile !== "") {
       await press(at[0], at[1], Boolean(step.tapOn));
     } else if (step.eval) {
       step.value = await evaluate(step.eval);
+    } else if (step.type !== undefined) {
+      // Text typed a key at a time, each a key down with its character and a
+      // key up, as a keyboard sends it to whatever has the focus.
+      for (const ch of String(step.type)) {
+        const code = /^[a-z]$/i.test(ch) ? `Key${ch.toUpperCase()}` : /^\d$/.test(ch) ? `Digit${ch}` : ch === " " ? "Space" : "";
+        const vk = ch.toUpperCase().charCodeAt(0);
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: ch, code, text: ch, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: ch, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+        await sleep(20);
+      }
+    } else if (step.wheelOn) {
+      // A mouse wheel turned over the element (deltaY: negative is up).
+      const at = JSON.parse(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(step.wheelOn)}); if (!e) return "null"; const r = e.getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()`));
+      if (at !== null) {
+        await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at[0], y: at[1], deltaX: 0, deltaY: Number(step.deltaY ?? -100) });
+      }
     }
     await sleep(step.wait ?? 250);
     if (step.shot) {
