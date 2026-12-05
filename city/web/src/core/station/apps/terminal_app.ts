@@ -628,7 +628,7 @@ export class TerminalApp extends StationApp {
     s.width = `${this.cellSize.x}px`;
     s.height = `${this.cellSize.y}px`;
     this.cursorFocused = this.view.ownerDocument.activeElement === this.view;
-    this.cursorView.dataset.focused = String(this.cursorFocused);
+    this.cursorView.dataset.filled = String(this.cursorFocused);
   }
 
   // ---- Input ----

@@ -31,14 +31,14 @@
 import "./station.css";
 import type { Dict } from "../gd";
 import type { InputEvent } from "../input_router";
-import { JOY, KEY } from "../input_router";
+import { JOY, KEY, isActionPressed } from "../input_router";
 import type { InputGlyphs } from "../ui/input_glyphs";
 import type { Links } from "../ui/screen";
 import { Screen, Signal, button, focusable, grabFocus, h, shown } from "../ui/screen";
 import type { Settings } from "../ui/settings";
 import { DEFAULTS } from "../ui/settings";
 import { Color, DEFAULT as THEME_DEFAULT } from "../ui/ui_theme";
-import { StationApp, hbox, label, luminance, stationTitle, vbox } from "./app";
+import { PopupMenu, StationApp, hbox, label, luminance, stationTitle, vbox } from "./app";
 import { ChangesApp } from "./apps/changes_app";
 import { ChatApp } from "./apps/chat_app";
 import { StationLinks } from "./apps/work/station_links";
@@ -915,6 +915,13 @@ export class ComputerScreen extends Screen {
       return false;
     }
     const covered = stack.top() !== this;
+    // B closes a list an app opened, before anything else.
+    if (event.type === "joy_button" && event.button === JOY.B && PopupMenu.openMenu !== null && !covered && !this.bDown) {
+      if (event.pressed) {
+        PopupMenu.openMenu.close();
+      }
+      return true;
+    }
     if (event.type === "joy_button" && event.button === JOY.B) {
       if (event.pressed && !this.bDown) {
         this.bDown = true;
@@ -926,6 +933,15 @@ export class ComputerScreen extends Screen {
         }
       }
       return !covered;
+    }
+    // The focus's neighbours are worked out where the controls stand now,
+    // just before a move: an app opened or rows drawn since it arrived
+    // have moved them.
+    if (!covered && ["ui_up", "ui_down", "ui_left", "ui_right"].some((a) => isActionPressed(event, a, true))) {
+      const focused = this.focusOwner();
+      if (focused !== null) {
+        this.linkWhereItStands(focused);
+      }
     }
     if (event.type !== "key" || !event.pressed || event.echo) {
       return false;

@@ -289,7 +289,14 @@ test("the chat opens a new session", async () => {
   expect(source.chats[1].state, "the old stream is closed").toBe("closed");
   expect(source.callsTo("open_chat").length, "then opens a new one").toBe(3);
   expect(source.last("open_chat")?.args[2], "asked for as new").toBe(true);
-  expect([...app.menu.options].map((o) => o.textContent), "the menu holds it").toContain(ChatApp.NEW_SESSION);
+  expect(app.menu.items.map((i) => i.text), "the menu holds it").toEqual([ChatApp.NEW_SESSION]);
+  // Opened, its list is a menu of its items, the first focused, and Esc closes it.
+  app.menu.open();
+  expect(app.menu.list.getAttribute("role"), "a menu").toBe("menu");
+  expect(document.activeElement?.textContent, "its item focused").toBe(ChatApp.NEW_SESSION);
+  app.menu.list.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(app.menu.isOpen(), "Esc closes it").toBe(false);
+  expect(document.activeElement, "back on its button").toBe(app.menu.button);
   close(app);
 });
 
@@ -297,7 +304,7 @@ test("a watched chat sends nothing", async () => {
   const source = new StubSource();
   const app = await openChat(source, [acpState(1, "working"), permissionRequest(2), acpState(3, "waiting")], "waiting", stationRow(), true);
   expect(app.promptField.readOnly && app.promptField.tabIndex === -1, "no typing").toBe(true);
-  expect(shown(app.sendButton) || shown(app.modePicker), "no controls").toBe(false);
+  expect(shown(app.sendButton) || shown(app.modePicker.button), "no controls").toBe(false);
   expect(shown(option(app.permissionCard(2), "Option_opt_allow_once")), "no answers").toBe(false);
   app.sendPrompt();
   app.pickMode("full-auto");

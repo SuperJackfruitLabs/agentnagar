@@ -12,7 +12,7 @@
 
 import type { Dict } from "../../../gd";
 import { h } from "../../../ui/screen";
-import { TextView, capitalize, hbox, label, lineEdit, vbox } from "../../app";
+import { PopupMenu, TextView, capitalize, hbox, label, lineEdit, vbox } from "../../app";
 import type { WorkApp } from "../work_app";
 import { find } from "./work_board_state";
 
@@ -56,7 +56,7 @@ export class WorkCardRow {
   readonly cardId: string;
   titleButton: HTMLButtonElement;
   stateChip: HTMLElement;
-  moveMenu: HTMLSelectElement;
+  moveMenu: PopupMenu;
   /** What became of the last gate or question the row showed. */
   outcomeLabel: HTMLElement;
   gateBox: HTMLElement;
@@ -105,19 +105,16 @@ export class WorkCardRow {
     this.stateChip = label("State");
     this.stateChip.classList.add("muted-chip");
     top.appendChild(this.stateChip);
-    this.moveMenu = document.createElement("select");
-    this.moveMenu.name = "Move";
-    this.moveMenu.classList.add("menu-button", "flat");
-    this.moveMenu.setAttribute("aria-label", MOVE);
+    this.moveMenu = new PopupMenu("Move", MOVE, false, this.app);
+    this.app.inkButton(this.moveMenu.button);
     this.moveMenu.hidden = this.app.readOnly;
-    this.moveMenu.addEventListener("change", () => {
-      const index = Number(this.moveMenu.value);
-      this.moveMenu.value = "";
+    this.moveMenu.onPick = (id) => {
+      const index = Number(id);
       if (Number.isInteger(index) && index >= 0 && index < this.stages.length) {
         this.moveTo(this.stages[index]);
       }
-    });
-    top.appendChild(this.moveMenu);
+    };
+    top.appendChild(this.moveMenu.element());
     box.appendChild(top);
 
     this.outcomeLabel = label("Outcome");
@@ -236,23 +233,15 @@ export class WorkCardRow {
     }
     this.menuBuiltFrom = builtFrom;
     this.stages = [];
-    this.moveMenu.textContent = "";
-    const heading = document.createElement("option");
-    heading.value = "";
-    heading.textContent = MOVE;
-    heading.hidden = true;
-    this.moveMenu.appendChild(heading);
+    const items: { id: string; text: string }[] = [];
     for (const stage of stages) {
       const key = String(stage.key ?? "");
       if (key !== here) {
-        const o = document.createElement("option");
-        o.value = String(this.stages.length);
-        o.textContent = String(stage.name ?? key);
-        this.moveMenu.appendChild(o);
+        items.push({ id: String(this.stages.length), text: String(stage.name ?? key) });
         this.stages.push(key);
       }
     }
-    this.moveMenu.value = "";
+    this.moveMenu.setItems(items);
   }
 
   private static gateOutcome(gate: Dict): string {

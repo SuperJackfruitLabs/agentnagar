@@ -31,7 +31,7 @@
 
 import type { Dict } from "../../gd";
 import { Signal, h } from "../../ui/screen";
-import { RETRY, SOMETHING_WENT_WRONG, StationApp, firstLine, hbox, label } from "../app";
+import { PopupMenu, RETRY, SOMETHING_WENT_WRONG, StationApp, firstLine, hbox, label } from "../app";
 import type { ChatStream, StationError } from "../stream";
 import { ChatRows } from "./chat/chat_rows";
 import { ChatTranscript, Taken } from "./chat/chat_transcript";
@@ -170,8 +170,8 @@ export class ChatApp extends StationApp {
   mode = "ask";
 
   statusChip!: HTMLElement;
-  modePicker!: HTMLSelectElement;
-  menu!: HTMLSelectElement;
+  modePicker!: PopupMenu;
+  menu!: PopupMenu;
   scroll!: HTMLElement;
   /** Where the rows are drawn. */
   transcriptBox!: HTMLElement;
@@ -202,39 +202,19 @@ export class ChatApp extends StationApp {
     this.statusChip.classList.add("expand");
     this.statusChip.setAttribute("role", "status");
     top.appendChild(this.statusChip);
-    this.modePicker = document.createElement("select");
-    this.modePicker.name = "Mode";
-    this.modePicker.setAttribute("aria-label", "Mode");
-    for (const m of MODES) {
-      const o = document.createElement("option");
-      o.value = m;
-      o.textContent = MODE_NAMES[m];
-      this.modePicker.appendChild(o);
-    }
-    this.modePicker.addEventListener("change", () => this.pickMode(this.modePicker.value));
+    this.modePicker = new PopupMenu("Mode", "Mode", true, this);
+    this.modePicker.button.classList.add("option-button");
+    this.modePicker.setItems(MODES.map((m) => ({ id: m, text: MODE_NAMES[m] })));
+    this.modePicker.show(this.mode);
+    this.modePicker.onPick = (m) => this.pickMode(m);
     this.modePicker.hidden = this.readOnly;
-    top.appendChild(this.modePicker);
-    this.menu = document.createElement("select");
-    this.menu.name = "Menu";
-    this.menu.setAttribute("aria-label", "Session");
-    this.menu.classList.add("menu-button");
-    const heading = document.createElement("option");
-    heading.value = "";
-    heading.textContent = "Session";
-    heading.hidden = true;
-    const fresh = document.createElement("option");
-    fresh.value = "new";
-    fresh.textContent = NEW_SESSION;
-    this.menu.append(heading, fresh);
-    this.menu.addEventListener("change", () => {
-      const picked = this.menu.value;
-      this.menu.value = "";
-      if (picked === "new") {
-        this.menuNewSession();
-      }
-    });
+    top.appendChild(this.modePicker.element());
+    this.menu = new PopupMenu("Menu", "Session", false, this);
+    this.menu.button.classList.add("flat");
+    this.menu.setItems([{ id: "new", text: NEW_SESSION }]);
+    this.menu.onPick = () => this.menuNewSession();
     this.menu.hidden = this.readOnly;
-    top.appendChild(this.menu);
+    top.appendChild(this.menu.element());
     this.root.appendChild(top);
 
     this.scroll = h("div", "scroll expand-v");
@@ -535,7 +515,7 @@ export class ChatApp extends StationApp {
   }
 
   private showMode(shown: string): void {
-    this.modePicker.value = shown;
+    this.modePicker.show(shown);
   }
 
   /** "New session" from the menu: asks first while the session is open, then ends it and opens a new one. */

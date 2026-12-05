@@ -1020,3 +1020,171 @@ export class TreeView {
     return false;
   }
 }
+
+/**
+ * A button that opens a list to pick from (Godot's MenuButton, and its
+ * OptionButton with `showsChoice`): Accept, a click or a tap opens the
+ * list over the app, up and down walk it, Accept picks, and Esc, B or a
+ * click elsewhere closes it, the focus back on the button. A page's own
+ * list (`<select>`) cannot be walked with a controller, nor its menu read
+ * by keys the page sends, so the list is the computer's own.
+ */
+export class PopupMenu {
+  /** The menu open now, if any: B closes it before anything else. */
+  static openMenu: PopupMenu | null = null;
+
+  readonly button: HTMLButtonElement;
+  readonly list: HTMLElement;
+  /** Each item's id and words, in order. */
+  items: { id: string; text: string }[] = [];
+  /** The chosen item's id, for a list that shows its choice ("" for none). */
+  value = "";
+  /** What a pick does, given the item's id. */
+  onPick: (id: string) => void = () => {};
+
+  constructor(
+    name: string,
+    readonly title: string,
+    readonly showsChoice = false,
+    private readonly app: StationApp | null = null,
+  ) {
+    this.button = button(name, title);
+    this.button.classList.add("menu-button");
+    this.button.setAttribute("aria-haspopup", "menu");
+    this.button.setAttribute("aria-expanded", "false");
+    this.button.addEventListener("click", () => {
+      if (!this.button.disabled) {
+        this.open();
+      }
+    });
+    this.list = h("div", "popup-menu");
+    this.list.setAttribute("role", "menu");
+    this.list.setAttribute("aria-label", title);
+    this.list.hidden = true;
+    this.list.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        e.preventDefault();
+        this.close();
+      }
+    });
+    this.list.addEventListener("focusout", (e) => {
+      const to = e.relatedTarget;
+      if (!(to instanceof Node) || !this.list.contains(to)) {
+        this.close(false);
+      }
+    });
+  }
+
+  /** The button and its list, to put where the button stands. */
+  element(): HTMLElement {
+    const wrap = h("span", "menu-wrap");
+    wrap.append(this.button, this.list);
+    return wrap;
+  }
+
+  /** Sets the items, and the button's words for a list that shows its choice. */
+  setItems(items: { id: string; text: string }[]): void {
+    this.items = items;
+    this.show(this.value);
+  }
+
+  /** Shows `id` as chosen (a list that shows its choice). */
+  show(id: string): void {
+    this.value = id;
+    if (this.showsChoice) {
+      const item = this.items.find((i) => i.id === id);
+      this.button.textContent = item !== undefined ? item.text : this.title;
+      this.button.setAttribute("aria-label", `${this.title}: ${this.button.textContent}`);
+    }
+  }
+
+  get disabled(): boolean {
+    return this.button.disabled;
+  }
+
+  set disabled(on: boolean) {
+    this.button.disabled = on;
+  }
+
+  get hidden(): boolean {
+    return this.button.hidden === true;
+  }
+
+  set hidden(on: boolean) {
+    this.button.hidden = on;
+    if (on) {
+      this.close(false);
+    }
+  }
+
+  /** Whether the list shows. */
+  isOpen(): boolean {
+    return !this.list.hidden;
+  }
+
+  /** Picks item `index`, as the player would. */
+  pick(index: number): void {
+    const item = this.items[index];
+    this.close();
+    if (item !== undefined) {
+      this.onPick(item.id);
+    }
+  }
+
+  /** Opens the list over the app, under the button, its chosen item (or its first) focused. */
+  open(): void {
+    if (this.items.length === 0) {
+      return;
+    }
+    PopupMenu.openMenu?.close(false);
+    this.list.textContent = "";
+    const entries = this.items.map((item, i) => {
+      const b = button(`Item${i}`, item.text);
+      b.setAttribute("role", this.showsChoice ? "menuitemradio" : "menuitem");
+      if (this.showsChoice) {
+        b.setAttribute("aria-checked", String(item.id === this.value));
+      }
+      b.addEventListener("click", () => this.pick(i));
+      this.list.appendChild(b);
+      return b;
+    });
+    const r = this.button.getBoundingClientRect();
+    this.list.style.minWidth = `${r.width}px`;
+    this.list.style.left = `${r.left}px`;
+    this.list.style.top = `${r.bottom}px`;
+    this.list.hidden = false;
+    // Kept in the window: shifted left from its right edge, and opened
+    // upwards where it would run off the bottom.
+    const view = this.list.ownerDocument.defaultView;
+    if (view !== null) {
+      const own = this.list.getBoundingClientRect();
+      if (own.right > view.innerWidth - 8) {
+        this.list.style.left = `${Math.max(8, view.innerWidth - 8 - own.width)}px`;
+      }
+      if (own.bottom > view.innerHeight - 8 && r.top - own.height > 8) {
+        this.list.style.top = `${r.top - own.height}px`;
+      }
+    }
+    this.button.setAttribute("aria-expanded", "true");
+    PopupMenu.openMenu = this;
+    this.app?.screen?.linkColumn(entries);
+    const at = Math.max(0, this.items.findIndex((i) => i.id === this.value));
+    grabFocus(entries[at]);
+  }
+
+  /** Closes the list, the focus back on its button (`refocus`). */
+  close(refocus = true): void {
+    if (this.list.hidden) {
+      return;
+    }
+    this.list.hidden = true;
+    this.button.setAttribute("aria-expanded", "false");
+    if (PopupMenu.openMenu === this) {
+      PopupMenu.openMenu = null;
+    }
+    if (refocus && this.button.isConnected && !this.button.hidden) {
+      grabFocus(this.button);
+    }
+  }
+}

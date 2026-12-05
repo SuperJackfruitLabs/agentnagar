@@ -257,8 +257,9 @@ test("a refused move shows its message", async () => {
   app = linked;
   // The move menu, as the player picks a stage from it.
   const menu = row(app, "brd_a", "crd_mine").moveMenu;
-  menu.value = String([...menu.options].findIndex((o) => o.textContent === "Done") - 1);
-  menu.dispatchEvent(new Event("change"));
+  expect(menu.items.map((i) => i.text), "the other stages, in order").toEqual(["Backlog", "Review", "Done"]);
+  menu.open();
+  ((menu.list.querySelectorAll("button")[2] as HTMLButtonElement)).click();
   expect(source.last("move_card")?.args, "the move's body").toEqual(["brd_a", "crd_mine", "done"]);
   source.reply("move_card", { card: workCard("crd_mine", "Delegated to agt_a", "done", "submitted", "agt_a") });
   expect(row(app, "brd_a", "crd_mine").stage, "the answer's card shows where it went").toBe("done");
@@ -312,7 +313,7 @@ test("watched work sends nothing", async () => {
   expect(until(() => app.shownCards().length === 2), "shown").toBe(true);
   const r = row(app, "brd_sample", "crd_sample_tabs");
   expect(shown(r.decisionButtons.approve), "no decisions").toBe(false);
-  expect(shown(r.moveMenu), "no moves").toBe(false);
+  expect(shown(r.moveMenu.button), "no moves").toBe(false);
   expect(shown(row(app, "brd_sample", "crd_sample_json").answerButton), "no answers").toBe(false);
   close(app);
 });

@@ -220,15 +220,51 @@
   color: var(--ui-ink-muted);
   font-size: var(--card-text, inherit);
 }
-/* Godot's MenuButton: its words alone, a list behind it. */
-.ui .computer select.menu-button {
-  appearance: none;
-  width: auto;
-  text-align: center;
-  background-image: none;
-  background-color: transparent;
+/* Godot's MenuButton and OptionButton: a button, and the list it opens over the app. */
+.computer .menu-wrap {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.ui .computer button.option-button {
+  color: var(--ui-ink);
+  background: var(--ui-panel);
+  border: var(--ui-button-border) solid var(--ui-panel-edge);
+  min-width: 130px;
+  padding: 0 32px 0 8px;
+  text-align: left;
+}
+.ui .computer button.option-button::after {
+  content: "\2304";
+  position: absolute;
+  right: 10px;
+  color: var(--ui-ink-muted);
+}
+.computer .popup-menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-panel-edge);
+  border-radius: var(--ui-panel-radius);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.3);
+}
+.ui .computer .popup-menu button {
+  min-height: 36px;
+  padding: 0 12px;
+  text-align: left;
+  color: var(--ui-ink);
+  background: none;
   border: 0;
-  padding: 0 4px;
+  border-radius: 0;
+}
+.ui .computer .popup-menu button:hover,
+.ui .computer .popup-menu button[data-focused] {
+  background: var(--ui-option-hover);
+}
+.ui[data-button="nine"] .computer .popup-menu button::before {
+  content: none;
 }
 .computer .text-view {
   margin: 0;
@@ -281,7 +317,7 @@
   pointer-events: none;
   border: 1px solid var(--terminal-ink);
 }
-.computer .terminal-cursor[data-focused="true"] {
+.computer .terminal-cursor[data-filled="true"] {
   border: 0;
   background: var(--terminal-ink);
   opacity: 0.6;
@@ -458,6 +494,20 @@
 @media (max-width: 640px) {
   .computer .bezel {
     inset: 4px !important;
+    padding: 8px !important;
+  }
+  .computer .computer-screen {
+    padding: 8px;
+  }
+  .computer .app-bar {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .computer .app-bar [data-name="Header"] {
+    order: 5;
+    flex-basis: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .computer .files-tree,
   .computer .changes-tree {
