@@ -7,6 +7,9 @@
 // The player's marker (a jackfruit-yellow ring round the local player's
 // feet) comes with the player, in a later phase.
 
+import type { Object3D } from "three";
+import { colourHtml } from "../../core/gd";
+import * as PlayerMarker from "../../core/player_marker";
 import type { KitTown } from "../kit_town";
 import { Pack3D } from "../pack_3d";
 import { KIT_PREFIX, PIECES } from "./pieces";
@@ -23,5 +26,12 @@ export class LowpolyTropicalPack extends Pack3D {
 
   protected override townPieces(): readonly string[] {
     return PIECES;
+  }
+
+  // ---- Player marker ----
+
+  /** A jackfruit-yellow ring round the local player's feet. */
+  override makePlayerMarker(): Object3D | null {
+    return PlayerMarker.ring(colourHtml(String(this.style.palette?.jackfruit ?? "#F2B632")), 0.45);
   }
 }
