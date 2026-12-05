@@ -121,7 +121,7 @@
   white-space: nowrap;
 }
 .ui .map-legend-button:hover {
-  background: var(--fill-hover);
+  background: var(--fill-hover) !important;
 }
 .ui[data-button="nine"] .map-legend-button::before {
   content: none !important;
@@ -146,7 +146,7 @@
 }
 .ui .map-search::placeholder {
   color: var(--ui-ink-muted);
-  opacity: 0.6;
+  opacity: 0.45;
 }
 .map-no-match {
   text-align: center;
@@ -259,4 +259,13 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A phone upright (as ui.css below 640 px): the legend wraps to keep to
+   the window, where Godot's would run off it. */
+@media (max-width: 640px) {
+  .map-legend {
+    flex-wrap: wrap;
+    max-width: calc(100vw - 48px);
+  }
 }

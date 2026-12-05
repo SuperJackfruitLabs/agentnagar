@@ -25,7 +25,7 @@
   margin: 0;
   max-width: 100%;
   text-align: left;
-  line-height: 1.2;
+  line-height: normal;
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }

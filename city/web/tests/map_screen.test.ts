@@ -790,3 +790,22 @@ test("a stops card shows the next tram each way and no other card does", async (
   s.projection = { tick: 4, rooms: [], vehicles: [{ id: "vehicle:boulevard:east:1", line: "line:boulevard", direction: "east", along: 1425, status: "running", doors_open: false }] };
   expect(trams.textContent?.startsWith("East in 2 s"), "a tick later: " + trams.textContent).toBe(true);
 });
+
+// The icons' address: the build copies them to map/ beside the page
+// (tools/pack_files.ts), the dev server serves the same folder there, and
+// the map asks for each as a whole address read against the page, so a
+// CSS url() through a custom property (the masks), which a browser reads
+// against the style sheet's folder (assets/), still finds it at any path.
+test("the map asks for its icons where the build puts them", async () => {
+  const { MAP_ICONS, ROOTS, siteFiles } = await import("../tools/pack_files.ts");
+  const copied = new Set(siteFiles().map(([at]) => at));
+  for (const name of ["workshop", "library", "transit", "park", "you"]) {
+    const url = MapScreen.icon(name);
+    expect(/^[a-z]+:/.test(url), `${name}: a whole address, not one a style sheet reads against its own folder (${url})`).toBe(true);
+    const path = new URL(url).pathname;
+    expect(path.endsWith(`/map/${name}.svg`), `${name}: under map/ beside the page (${path})`).toBe(true);
+    expect(copied.has(`map/${name}.svg`), `${name}: the build copies it there`).toBe(true);
+    expect(MAP_ICONS.includes(`${name}.svg`), `${name}: the dev server serves it there too`).toBe(true);
+  }
+  expect("map" in ROOTS, "the dev server's map/ folder").toBe(true);
+});

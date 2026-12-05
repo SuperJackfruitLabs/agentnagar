@@ -36,6 +36,8 @@
 //                         with --size): taps are touches
 //                         (steps also take "type": text typed key by key,
 //                         and "wheelOn": a selector with "deltaY")
+//     (steps also take dragOn: a selector and by: [dx, dy], a left-button
+//     drag over that element)
 //     --skin=DIR          once settled, skin the interface with the `ui`
 //                         block of city/godot/styles/DIR/style.json, for a
 //                         style whose pack this build does not draw
@@ -284,6 +286,19 @@ if (stepsFile !== "") {
       const at = JSON.parse(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(step.wheelOn)}); if (!e) return "null"; const r = e.getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()`));
       if (at !== null) {
         await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at[0], y: at[1], deltaX: 0, deltaY: Number(step.deltaY ?? -100) });
+      }
+    } else if (step.dragOn) {
+      // The left button held over the element's middle and moved by
+      // `by` ([dx, dy] CSS pixels) in ten steps, then let go.
+      const at = JSON.parse(await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(step.dragOn)}); if (!e) return "null"; const r = e.getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()`));
+      if (at !== null) {
+        const [dx, dy] = step.by ?? [100, 0];
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x: at[0], y: at[1], button: "left", buttons: 1, clickCount: 1 });
+        for (let k = 1; k <= 10; k++) {
+          await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at[0] + (dx * k) / 10, y: at[1] + (dy * k) / 10, button: "left", buttons: 1 });
+          await sleep(16);
+        }
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at[0] + dx, y: at[1] + dy, button: "left", buttons: 0, clickCount: 1 });
       }
     }
     await sleep(step.wait ?? 250);
