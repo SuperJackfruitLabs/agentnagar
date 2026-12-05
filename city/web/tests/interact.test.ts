@@ -7,9 +7,8 @@
 // with E or Y, Go-then-Use out of reach, and the overlay for Inspect and
 // Read.
 //
-// Godot boots main.gd on lowpoly_tropical; here main.ts boots in the test's
-// page on the voxel pack, the only style this build has, as a test run does
-// (no title: `forTool`).
+// It boots main.gd on lowpoly_tropical, as Godot's does, in the test's page,
+// as a test run does (no title: `forTool`).
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,21 +29,21 @@ import { RebindScreen } from "../src/core/ui/screens/rebind";
 import { PanelScreen } from "../src/core/ui/panel_screen";
 import { StylePack } from "../src/styles/style_pack";
 import { Main } from "../src/main";
-import { DISTRICT, bootedMainInPage, cityModule } from "./suite";
+import { DISTRICT, bootedMainInStyle, cityModule } from "./suite";
 
 const NOTICEBOARD = "placement:square-noticeboard";
 const FOUNTAIN = "placement:square-fountain";
-const STYLE = "voxel";
+const STYLE = "lowpoly_tropical";
 
 const RIGHT = new Vec2(1, 0);
 const LEFT = new Vec2(-1, 0);
 const UP = new Vec2(0, -1);
 const DOWN = new Vec2(0, 1);
 
-async function booted(args: string[]): Promise<Main> {
+async function booted(args: string[], prepared?: readonly string[]): Promise<Main> {
   InputMap.reset();
   RebindScreen.forgetDefaults();
-  const main = await bootedMainInPage(args, { forTool: true });
+  const main = await bootedMainInStyle(args, { forTool: true, prepared });
   expect(!main.hud.errorShown(), "booted").toBe(true);
   // The district's sample panels, read beside its manifest as the page's
   // boot reads them (Godot's set_fixture_dir).
@@ -1160,3 +1159,18 @@ function untilTicks(main: Main, done: () => boolean, most: number): boolean {
   }
   return done();
 }
+
+/** In pixel art the reticle marks the bench ahead, and the prompt offers it. */
+test("pixel art marks the seat ahead and offers it", async () => {
+  const main = await booted(["--crowd=0", "--style=pixel_art"]);
+  arrive(main);
+  const seat = (main.nav as NavQuery).seats.filter((x) => x.id === "seat:p6")[0];
+  walkTo(main, seat.pos.add(new Vec2(0, 90)));
+  main.player.view.facing = 0;
+  frames(main, 0.05);
+  const now = main.interaction.choice();
+  expect(now.target?.target, "the bench ahead: " + String(now.target?.target)).toBe("seat:p6");
+  expect(prompt(main), "Sit").toBe("Sit");
+  const pack = main.host.pack as StylePack;
+  expect(pack.reticle !== null && pack.reticle.visible && pack.reticleGroundPos().distanceTo(seat.pos) < 1.0, "the reticle on it").toBe(true);
+}, 120000);

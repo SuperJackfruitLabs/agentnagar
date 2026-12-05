@@ -12,7 +12,7 @@ import { expect, test } from "vitest";
 import type { Dict } from "../src/core/gd";
 import { Rect2, Vec2 } from "../src/core/gd";
 import { NavQuery } from "../src/core/nav_query";
-import { CollisionAudit, DAY_TICKS, GATES } from "../tools/collision_audit/audit";
+import { BUILT, CollisionAudit, DAY_TICKS, GATES } from "../tools/collision_audit/audit";
 import { Solid, Xform2D } from "../tools/collision_audit/solid";
 import { PIXEL, Solids3D } from "../tools/collision_audit/solids_3d";
 import { gridOf } from "../tools/collision_audit/walk";
@@ -42,8 +42,9 @@ test("test_every_style_keeps_to_its_collision_budget", async () => {
   await cityModule();
   const limits = budget();
   expect(Object.keys(limits).length > 0, "placement-budget.json holds a budget").toBe(true);
-  // The styles this build draws: voxel.
-  for (const style of ["voxel"]) {
+  // Every 3D style (the pixel-art pack's sprites are read by solids_2d.gd,
+  // which is not ported).
+  for (const style of Object.keys(BUILT)) {
     const result = await CollisionAudit.run(style, { ticks: DAY_TICKS });
     expect("error" in result, `${style} activates`).toBe(false);
     expect(result.info.unplaced_multimeshes, `${style} keeps every multimesh's transforms`).toEqual({});

@@ -5,18 +5,13 @@
 // 3D styles, the eye rides the avatar, and the crosshair picks what
 // `interact` acts on.
 //
-// Godot boots main.gd on lowpoly_tropical; here main.ts boots in the test's
-// page on the voxel pack, the only style this build has, as a test run does
-// (no title: `forTool`). The viewport's current camera is the pack's
+// It boots main.gd on lowpoly_tropical, as Godot's does, in the test's page,
+// as a test run does (no title: `forTool`). The viewport's current camera is the pack's
 // `activeCamera()`. Godot's "casts only a shadow" (SHADOWS_ONLY) is here a
 // mesh on SHADOW_ONLY_LAYER, which only the sun's shadow camera sees.
 //
-// Not ported, for want of the pixel art style:
-//   test_the_pixel_style_declines_first_person_and_offers_a_3d_style
-//   test_switching_to_the_pixel_style_leaves_first_person
 // test_c_keeps_the_roofs_on is ported but for its step into pixel art
-// ("in every style"); test_walking_along_the_library_s_front_the_eye_stays_with_the_walker
-// and test_the_eye_never_sits_inside_a_wall run for voxel alone.
+// ("in every style").
 
 import { Box3, Vector3 } from "three";
 import type { Mesh, Object3D } from "three";
@@ -38,16 +33,16 @@ import { RebindScreen } from "../src/core/ui/screens/rebind";
 import type { Pack3D } from "../src/styles/pack_3d";
 import { SHADOW_ONLY_LAYER, StylePack } from "../src/styles/style_pack";
 import type { Main } from "../src/main";
-import { bootedMainInPage } from "./suite";
+import { bootedMainInStyle } from "./suite";
 
-const STYLE = "voxel";
+const STYLE = "lowpoly_tropical";
 const KEY_F = 70;
 const KEY_C = 67;
 
-async function booted(args: string[]): Promise<Main> {
+async function booted(args: string[], prepared?: readonly string[]): Promise<Main> {
   InputMap.reset();
   RebindScreen.forgetDefaults();
-  const main = await bootedMainInPage(args, { forTool: true });
+  const main = await bootedMainInStyle(args, { forTool: true, prepared });
   expect(!main.hud.errorShown(), "booted").toBe(true);
   return main;
 }
@@ -432,7 +427,7 @@ test("in first person a building stays whole around you", async () => {
  * camera's near plane reaches, in every 3D style (voxel here).
  */
 test("the eye never sits inside a wall", async () => {
-  for (const style of [STYLE]) {
+  for (const style of ["lowpoly_tropical", "voxel"]) {
     const main = await booted(["--crowd=0", "--style=" + style]);
     arrive(main);
     main.toggleFpv();
@@ -490,8 +485,8 @@ test("walking along the library s front the eye stays with the walker", async ()
   // The library's banners hang out over the square far above head height:
   // the eye keeps clear of what stands at its own height, the wall, so
   // someone walking beside the west front sees from where they are. Godot
-  // runs this for lowpoly_tropical and anime_cel; here for voxel.
-  for (const style of [STYLE]) {
+  // runs this for lowpoly_tropical and anime_cel, as here.
+  for (const style of ["lowpoly_tropical", "anime_cel"]) {
     const main = await booted(["--crowd=0", "--style=" + style]);
     arrive(main);
     main.toggleFpv();
@@ -590,3 +585,38 @@ test("start on a controller frees the mouse and opens the menu at once", async (
   tap(main, KEY.ESCAPE);
   expect(main.stack.top() instanceof GameMenu, "a second Esc opens the menu").toBe(true);
 });
+
+/** Pixel art has no first person: a note says why and offers low-poly, whose button switches to it in first person. */
+test("the pixel style declines first person and offers a 3d style", async () => {
+  const main = await booted(["--crowd=0", "--style=pixel_art"], ["pixel_art", "lowpoly_tropical"]);
+  arrive(main);
+  main.toggleFpv();
+  expect(!main.host.firstPerson, "no first person in 2D").toBe(true);
+  expect(main.hud.notices.length > 0, "a note says why").toBe(true);
+  const note = main.hud.notices[main.hud.notices.length - 1];
+  expect(note.text.includes("3D styles"), note.text).toBe(true);
+  (note.element.querySelector('button[name="Action"]') as HTMLButtonElement).click();
+  // The switch is asynchronous in a page (a style's files may be fetched).
+  for (let i = 0; i < 20 && !main.host.firstPerson; i++) {
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  frames(main, 0.1);
+  expect(main.host.packDir, "its button switches to low-poly").toBe("lowpoly_tropical");
+  expect(main.host.firstPerson, "in first person").toBe(true);
+}, 120000);
+
+/** Switching to pixel art leaves first person, and says so. */
+test("switching to the pixel style leaves first person", async () => {
+  const main = await booted(["--crowd=0", "--style=voxel"], ["voxel", "pixel_art"]);
+  arrive(main);
+  main.toggleFpv();
+  frames(main, 0.1);
+  expect(main.host.firstPerson, "first person in voxel").toBe(true);
+  for (const d of main.styles) {
+    if (d === "pixel_art") {
+      main.activate(d);
+    }
+  }
+  expect(!main.host.firstPerson, "the 2D style drops it").toBe(true);
+  expect(main.hud.notices.length > 0, "and says so").toBe(true);
+}, 120000);

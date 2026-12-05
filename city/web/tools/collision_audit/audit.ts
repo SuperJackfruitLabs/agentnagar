@@ -46,6 +46,10 @@ import { CELL } from "../../src/core/nav_query";
 import { Main } from "../../src/main";
 import { Pack3D } from "../../src/styles/pack_3d";
 import { StylePack } from "../../src/styles/style_pack";
+import { AnimeCelPack } from "../../src/styles/anime_cel/pack";
+import { LowpolyTropicalPack } from "../../src/styles/lowpoly_tropical/pack";
+import { NeonNoirPack } from "../../src/styles/neon_noir/pack";
+import { SolarpunkPack } from "../../src/styles/solarpunk/pack";
 import { VoxelPack } from "../../src/styles/voxel/pack";
 import type { Solid } from "./solid";
 import { Solids3D } from "./solids_3d";
@@ -53,8 +57,14 @@ import type { Day } from "./walk";
 import { day as recordDay, gridOf } from "./walk";
 
 export const STYLES = ["anime_cel", "solarpunk", "neon_noir", "lowpoly_tropical", "voxel", "pixel_art"];
-/** The styles this build draws, and so audits. */
-export const BUILT: Readonly<Record<string, () => StylePack>> = { voxel: () => new VoxelPack() };
+/** The styles this audit reads: the 3D ones (the pixel-art pack's sprites are read by solids_2d.gd, not ported). */
+export const BUILT: Readonly<Record<string, () => StylePack>> = {
+  anime_cel: () => new AnimeCelPack(),
+  solarpunk: () => new SolarpunkPack(),
+  neon_noir: () => new NeonNoirPack(),
+  lowpoly_tropical: () => new LowpolyTropicalPack(),
+  voxel: () => new VoxelPack(),
+};
 export const GATES = ["through", "within_10cm", "walker_pass", "player_pass", "tram_overlap", "reverse_blocked"];
 /** The walking band, metres above the ground stood on (spec §1). */
 export const BAND = new Vec2(0.25, 1.9);

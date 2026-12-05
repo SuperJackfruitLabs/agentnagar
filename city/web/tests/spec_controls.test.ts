@@ -5,13 +5,11 @@
 // soft reticle for A, the name tag of whoever you look at in first person,
 // --camera=fpv, Esc and the camera presets in first person.
 //
-// Godot boots main.gd on lowpoly_tropical; here main.ts boots in the test's
-// page on the voxel pack, the only style this build has, as a test run does
-// (no title: `forTool`). The test of every pack's reticle runs for voxel
-// alone. Not ported: test_the_pixel_style_stays_overhead_when_set_to, which
-// needs the pixel art style.
+// It boots main.gd on lowpoly_tropical, as Godot's does, in the test's page,
+// as a test run does (no title: `forTool`).
 
 import { expect, test } from "vitest";
+import { parse } from "../src/core/args";
 import type { CityWorld } from "../src/core/city_world";
 import { FpvCamera } from "../src/core/fpv_camera";
 import type { Dict } from "../src/core/gd";
@@ -23,15 +21,15 @@ import type { NavQuery } from "../src/core/nav_query";
 import { RebindScreen } from "../src/core/ui/screens/rebind";
 import type { StylePack } from "../src/styles/style_pack";
 import type { Main } from "../src/main";
-import { bootedMainInPage } from "./suite";
+import { STYLE_DIRS, bootedMainInStyle } from "./suite";
 
-const STYLE = "voxel";
+const STYLE = "lowpoly_tropical";
 const KEY_T = 84;
 
-async function booted(args: string[]): Promise<Main> {
+async function booted(args: string[], prepared?: readonly string[]): Promise<Main> {
   InputMap.reset();
   RebindScreen.forgetDefaults();
-  const main = await bootedMainInPage(args, { forTool: true });
+  const main = await bootedMainInStyle(args, { forTool: true, prepared });
   expect(!main.hud.errorShown(), "booted").toBe(true);
   return main;
 }
@@ -112,7 +110,7 @@ function faceABench(main: Main): string {
 }
 
 test("every pack draws the reticle where asked", async () => {
-  const main = await booted(["--crowd=0", "--as=none"]);
+  const main = await booted(["--crowd=0", "--as=none"], STYLE_DIRS);
   for (const dir of main.styles) {
     main.activate(dir);
     const pack = main.host.pack as StylePack;
@@ -225,3 +223,14 @@ test("a camera preset leaves first person", async () => {
   expect(!main.host.firstPerson, "T leaves first person").toBe(true);
   expect(main.host.cameraPreset, "for the top-down view").toBe("topdown");
 });
+
+/** With fpv-in-2d=stay, pixel art stays overhead and offers nothing. */
+test("the pixel style stays overhead when set to", async () => {
+  expect(parse([]).fpv_in_2d, "offers by default").toBe("offer");
+  const main = await booted(["--crowd=0", "--style=pixel_art", "--fpv-in-2d=stay"]);
+  arrive(main);
+  main.toggleFpv();
+  expect(!main.host.firstPerson, "stays overhead").toBe(true);
+  const notices = main.hud.notices;
+  expect(notices.length > 0 && notices[notices.length - 1].element.querySelector('button[name="Action"]') === null, "says why, offers nothing").toBe(true);
+}, 120000);

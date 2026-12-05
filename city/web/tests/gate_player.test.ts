@@ -9,10 +9,8 @@
 // held on every tick and the input log replaying the session byte for
 // byte. Repeated as an observer, no public projection ever holds them.
 //
-// Godot boots main.gd on lowpoly_tropical and switches through every
-// style; here main.ts boots in the test's page on the voxel pack, the one
-// style this build has, and "every style" is the styles main.ts found:
-// voxel alone. Input reaches the router as the page hands it over.
+// It boots main.gd on lowpoly_tropical and switches through every style,
+// as Godot's does. Input reaches the router as the page hands it over.
 
 import { expect, test } from "vitest";
 import type { CityWorld } from "../src/core/city_world";
@@ -23,10 +21,10 @@ import { AXIS } from "../src/core/input_router";
 import type { NavQuery } from "../src/core/nav_query";
 import { Player } from "../src/core/player";
 import type { Main } from "../src/main";
-import { bootedMainInPage } from "./suite";
+import { STYLE_DIRS, bootedMainInStyle } from "./suite";
 
 async function booted(args: string[]): Promise<Main> {
-  const main = await bootedMainInPage(args);
+  const main = await bootedMainInStyle(args, { prepared: STYLE_DIRS });
   expect(main.hud.errorLabel.hidden, "booted: " + main.hud.errorLabel.textContent).toBe(true);
   world(main).setChecking(true);
   return main;
@@ -84,9 +82,8 @@ function switchEverywhere(main: Main, where: string): void {
     frames(main, 0.1);
     expect(main.host.pack?.nodes.has(main.player.id), `${where}: ${dir} draws the avatar`).toBe(true);
   }
-  // Godot returns to lowpoly_tropical, the style it booted on; here voxel.
   for (const dir of main.styles) {
-    if (dir === "voxel") {
+    if (dir === "lowpoly_tropical") {
       main.activate(dir);
     }
   }
@@ -97,7 +94,7 @@ function held(main: Main): void {
 }
 
 test("the players route through every style", async () => {
-  const main = await booted(["--crowd=0", "--style=voxel"]);
+  const main = await booted(["--crowd=0", "--style=lowpoly_tropical"]);
   expect(
     until(main, 80, () => main.player.present && !(main.player.view.moving ?? false)),
     "arrived",

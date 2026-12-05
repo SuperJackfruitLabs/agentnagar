@@ -4,14 +4,13 @@
 // The local player in the client: joining, the "you" marker in every
 // pack, the HUD's status line, steering and clicking through the router,
 // and changing look. Godot boots main.gd on its fake pack or on the real
-// styles; here main.ts boots in the test's page on the voxel pack, the
-// one style this build has, so "every pack" is voxel alone. Where Godot
+// styles; here main.ts boots in the test's page on the style asked for,
+// drawn by its own pack, and "every pack" is every style this build has.
+// Where Godot
 // reads where its fake pack placed the avatar (`places`), the port reads
 // the avatar's node, in metres. Godot's window is the pack's view size
 // here (`viewSize`, CSS pixels). Input reaches the router as the page
-// hands it over. pixel_art's half of
-// test_the_view_keeps_a_walking_avatar_on_screen is not ported (another
-// style, W7).
+// hands it over.
 
 import { expect, test } from "vitest";
 import * as CityArgs from "../src/core/args";
@@ -27,10 +26,11 @@ import { SceneModel } from "../src/core/scene_model";
 import { shown } from "../src/core/ui/screen";
 import type { StylePack } from "../src/styles/style_pack";
 import type { Main } from "../src/main";
-import { bootedMainInPage, districtManifest, voxelHost } from "./suite";
+import { PACKS, STYLE_DIRS, assetsOf, bootedMainInStyle, cityModule, districtManifest, styleJson } from "./suite";
+import { StyleHost } from "../src/core/style_host";
 
-async function booted(args: string[]): Promise<Main> {
-  const main = await bootedMainInPage(args);
+async function booted(args: string[], prepared?: readonly string[]): Promise<Main> {
+  const main = await bootedMainInStyle(args, { prepared });
   expect(main.hud.errorLabel.hidden, "booted: " + main.hud.errorLabel.textContent).toBe(true);
   return main;
 }
@@ -239,7 +239,7 @@ test("steering moves the avatar at once and the core follows", async () => {
 });
 
 test("a click on the ground walks there in every pack", async () => {
-  const main = await booted(["--crowd=0", "--style=voxel"]);
+  const main = await booted(["--crowd=0", "--style=voxel"], STYLE_DIRS);
   arrive(main);
   const target = nav(main).centre(add(main.player.cell, { x: -16, y: 0 }));
   for (const dir of main.styles) {
@@ -257,7 +257,7 @@ test("a click on the ground walks there in every pack", async () => {
 });
 
 test("steering goes where the screen says", async () => {
-  const main = await booted(["--crowd=0", "--style=voxel"]);
+  const main = await booted(["--crowd=0", "--style=voxel"], STYLE_DIRS);
   for (const dir of main.styles) {
     main.activate(dir);
     for (const preset of ["topdown", "diagonal", "street"]) {
@@ -299,7 +299,13 @@ test("l changes look by joining again", async () => {
 });
 
 test("every pack marks you", async () => {
-  const h = await voxelHost();
+  await cityModule();
+  const h = new StyleHost();
+  for (const [dir, make] of Object.entries(PACKS)) {
+    h.register(dir, make);
+    h.setStyle(dir, styleJson(dir), assetsOf(dir));
+    await h.prepare(dir);
+  }
   const m = new SceneModel();
   const you = {
     id: "person:you",
@@ -453,7 +459,7 @@ test("esc cancels a go still waiting on steered steps", async () => {
 // pixel_art at a 1600 by 900 window; here in voxel, with the pack's view
 // that size (the same shape as its default, so the camera is unchanged).
 test("the view keeps a walking avatar on screen", async () => {
-  for (const style of ["voxel"]) {
+  for (const style of ["lowpoly_tropical", "pixel_art"]) {
     const main = await booted(["--crowd=0", "--style=" + style]);
     pack(main).viewSize = new Vec2(1600, 900);
     arrive(main);

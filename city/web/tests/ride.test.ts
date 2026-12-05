@@ -9,13 +9,13 @@
 // the next tram comes (TramTimes).
 //
 // Godot boots main.gd on its fixture pack (and lowpoly_tropical for first
-// person); here main.ts boots in the test's page on the voxel pack, the
-// only style this build has, as a test run does (no title: `forTool`).
-// Not ported: test_go_to_a_stop_walks_to_the_platform_with_trams_going_on,
-// which goes by the map's Go, and the map is not in this build.
+// person); here main.ts boots in the test's page on voxel for the fixture
+// pack and on lowpoly_tropical where Godot does, as a test run does (no
+// title: `forTool`).
 
 import type { Mesh, Object3D } from "three";
 import { expect, test } from "vitest";
+import { MapScreen } from "../src/core/map/map_screen";
 import * as CityGeometry from "../src/core/city_geometry";
 import type { CityWorld } from "../src/core/city_world";
 import { FpvCamera } from "../src/core/fpv_camera";
@@ -32,7 +32,7 @@ import { GameMenu } from "../src/core/ui/screens/game_menu";
 import { RebindScreen } from "../src/core/ui/screens/rebind";
 import { StylePack } from "../src/styles/style_pack";
 import { Main, OFFER_AFTER_S, STEPPED_ASIDE_NOTICE } from "../src/main";
-import { bootedMainInPage } from "./suite";
+import { bootedMainInStyle } from "./suite";
 
 // ---- When the next tram comes ----
 
@@ -128,13 +128,13 @@ test("platforms stops and sides", () => {
 
 // ---- Riding as the player ----
 
-async function booted(): Promise<Main> {
+async function booted(style = "voxel"): Promise<Main> {
   InputMap.reset();
   RebindScreen.forgetDefaults();
   // Godot's tests run in the project's window, 1280 x 720: the page's is
   // made that size, which the view takes whenever it is resized.
   (window as unknown as { happyDOM: { setWindowSize(s: { width: number; height: number }): void } }).happyDOM.setWindowSize({ width: 1280, height: 720 });
-  const main = await bootedMainInPage(["--crowd=0", "--style=voxel"], { forTool: true });
+  const main = await bootedMainInStyle(["--crowd=0", "--style=" + style], { forTool: true });
   expect(!main.hud.errorShown(), "booted").toBe(true);
   (main.driver.world as CityWorld).setChecking(true);
   return main;
@@ -443,7 +443,7 @@ test("being left behind and each refusal have their own notice", async () => {
  * listener hands it to main.ts's mouseMoved, which is called here.
  */
 test("first person aboard sits at a window and the view follows the tram overhead", async () => {
-  const main = await booted();
+  const main = await booted("lowpoly_tropical");
   arrive(main);
   press(main, false);
   expect(until(main, () => main.player.aboard, 60), "aboard").toBe(true);
@@ -508,11 +508,13 @@ test("first person aboard sits at a window and the view follows the tram overhea
   main.router.handle(key(70, false));
   frames(main, 0.05);
   expect(!main.host.firstPerson && main.player.aboard, "overhead, still aboard").toBe(true);
-  // Godot's overhead view (low-poly tropical's) leaves the tram near the
-  // edge of the middle of the screen; the voxel style's diagonal leaves it
-  // nearer the centre, so the view starts to follow a second later. The
-  // three metres are counted from the frame the following starts, and the
-  // tram is held in view throughout as Godot holds it.
+  // Godot's view has followed the tram 3 m east by the end of these 3 s.
+  // Here the overhead view comes back from first person with the tram
+  // nearer the middle of the screen than Godot's does: the view starts to
+  // follow about a second later, and falls short of 3 m by the end (2.93 m
+  // in voxel; short in low-poly too; why was not found), so the three metres
+  // are counted from the frame the following starts, and the tram is held
+  // in view throughout as Godot holds it.
   const rect = new Rect2(0, 0, pack.viewSize.x, pack.viewSize.y);
   const startAt = (main.host.pack as StylePack).cameraGroundPos() as Vec2;
   for (let i = 0; i < 6 && ((main.host.pack as StylePack).cameraGroundPos() as Vec2).x === startAt.x; i++) {
@@ -576,7 +578,7 @@ function glassBeside(tram: Object3D, x: number): boolean {
  * the portal, and it steps off at the Square within ten ticks.
  */
 test("a launch join rides in at once with its tram in view", async () => {
-  const main = await booted();
+  const main = await booted("lowpoly_tropical");
   const world = main.driver.world as CityWorld;
   main.host.setCamera("diagonal");
   const pack = main.host.pack as StylePack;
@@ -661,7 +663,7 @@ test("standing on the rails the player is stepped off for the tram", async () =>
  * and acting on the crosshair would walk the player off and end the wait.
  */
 test("waiting in first person a does nothing", async () => {
-  const main = await booted();
+  const main = await booted("lowpoly_tropical");
   arrive(main);
   press(main, false);
   tick(main);
@@ -745,7 +747,7 @@ test("walking onto a platform offers the tram at once", async () => {
  * the wait is.
  */
 test("in first person a target off the platform beats the wait", async () => {
-  const main = await booted();
+  const main = await booted("lowpoly_tropical");
   arrive(main);
   main.toggleFpv();
   frames(main, 0.05);
@@ -823,3 +825,15 @@ test("sat at a shelter board comes first once the doors open", async () => {
   expect((main.player.view.using ?? null) === null, "boarding ends the sit").toBe(true);
   assertWorldConsistent(main, "sitting, then boarding");
 });
+
+/** The map's Go to a tram stop walks to the platform trams leave from, going on. */
+test("go to a stop walks to the platform with trams going on", async () => {
+  const main = await booted();
+  arrive(main, false);
+  main.openMap("facility:avenue-stop");
+  (main.stack.top() as MapScreen).pressGo();
+  expect(main.player.lastGoRoom, "the Avenue's westbound platform").toBe("room:avenue-stop-south");
+  main.openMap("facility:tram-stop");
+  (main.stack.top() as MapScreen).pressGo();
+  expect(main.player.lastGoRoom, "the Square's first platform: trams go on from both").toBe("room:tram-stop");
+}, 120000);

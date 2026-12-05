@@ -24,12 +24,8 @@
 // - in the 3D styles, first person: facing the door from 3 m out, A acts
 //   on the crosshair ("Go in", or "Walk here" from inside the building).
 //
-// Only the voxel style is in this build, so of Godot's six tests (one a
-// style) only test_every_door_lets_you_in_in_voxel is ported; the others
-// are another phase's styles. Its first check, that main.gd found all six
-// styles, cannot hold where only one is built and is left out; the rest of
-// check_style is as Godot has it. The table goes to the console, as
-// Godot's goes to its output.
+// All six of Godot's tests, a style each. The table goes to the console,
+// as Godot's goes to its output.
 
 import { expect, test } from "vitest";
 import * as CityGeometry from "../src/core/city_geometry";
@@ -44,7 +40,7 @@ import type { Cell, NavQuery } from "../src/core/nav_query";
 import { Player } from "../src/core/player";
 import { StylePack } from "../src/styles/style_pack";
 import type { Main } from "../src/main";
-import { bootedMainInPage } from "./suite";
+import { STYLE_DIRS, bootedMainInStyle } from "./suite";
 
 const SWEEP_STEP_DEG = 5;
 /**
@@ -89,7 +85,7 @@ interface Approach {
 }
 
 async function booted(style: string): Promise<Main> {
-  const main = await bootedMainInPage(["--crowd=0", "--seed=7", "--style=" + style, `--ticks=${START_TICK}`]);
+  const main = await bootedMainInStyle(["--crowd=0", "--seed=7", "--style=" + style, `--ticks=${START_TICK}`]);
   expect(main.hud.errorLabel.hidden, `booted ${style}: ${main.hud.errorLabel.textContent}`).toBe(true);
   land(main);
   return main;
@@ -124,13 +120,34 @@ function pad(s: string, n: number): string {
   return s.padEnd(n);
 }
 
+test("every door lets you in in lowpoly tropical", async () => {
+  await checkStyle("lowpoly_tropical");
+}, 300000);
+
+test("every door lets you in in anime cel", async () => {
+  await checkStyle("anime_cel");
+}, 300000);
+
+test("every door lets you in in neon noir", async () => {
+  await checkStyle("neon_noir");
+}, 300000);
+
+test("every door lets you in in solarpunk", async () => {
+  await checkStyle("solarpunk");
+}, 300000);
+
 test("every door lets you in in voxel", async () => {
   await checkStyle("voxel");
+}, 300000);
+
+test("every door lets you in in pixel art", async () => {
+  await checkStyle("pixel_art");
 }, 300000);
 
 async function checkStyle(style: string): Promise<void> {
   const started = performance.now();
   const main = await booted(style);
+  expect([...main.styles].sort(), "every style is checked").toEqual([...STYLE_DIRS].sort());
   expect(main.player.present, `${style}: the player is in the city`).toBe(true);
   const doors = buildingDoors(main);
   expect(doors.length, `${style}: the guild hall's and the library's doors, outside and in`).toBe(5);
