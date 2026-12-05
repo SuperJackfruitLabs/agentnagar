@@ -336,3 +336,58 @@ export async function bootedMainInStyle(args: readonly string[], options: { stor
   }
   return main;
 }
+
+// ---- The displays' panels and the map (W5) ----
+
+/** The district's sample panels by their names beside the manifest ("panels/square-notices.json"), as main.ts fetches them. */
+export function districtPanels(): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const name of ["guild-hall.json", "library-shelves.json", "square-notices.json"]) {
+    out.set(`panels/${name}`, readFileSync(join(DISTRICT, "panels", name), "utf8"));
+  }
+  return out;
+}
+
+/**
+ * main.ts booted without a page on the district, its sample panels read,
+ * with launch options `args` and style `style` shown (a 3D pack or pixel
+ * art): as Godot's tests boot main.gd, the displays showing their panels.
+ */
+export async function bootedStyle(style: string, args: readonly string[] = ["--crowd=0", "--as=none"]): Promise<Main> {
+  const main = new Main(null, standInPage());
+  main.options = parse([...args, "--style=" + style]);
+  main.host.register(style, style === "pixel_art" ? () => new PixelArtPack() : PACKS_3D[style]);
+  main.host.setStyle(style, styleJson(style), assetsOf(style));
+  await main.host.prepare(style);
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed(), districtPanels())) {
+    throw new Error("the world did not start");
+  }
+  main.activate(style);
+  if (main.host.packDir !== style) {
+    throw new Error(`the ${style} pack was not shown: ` + main.host.lastError);
+  }
+  return main;
+}
+
+/**
+ * main.ts booted in a page (a happy-dom test) on the district with its
+ * sample panels read, style `style` shown and launch options `args`, as
+ * `bootedMainInPage` boots it: settings in memory, the interface in the
+ * body, and the rest of the boot run (`begin`).
+ */
+export async function bootedInPageWithPanels(args: readonly string[], style = "voxel"): Promise<Main> {
+  document.body.replaceChildren();
+  const main = new Main(null, document.body);
+  main.settings = new Settings(new MemoryStore());
+  main.options = parse([...args, "--style=" + style]);
+  main.startInterface();
+  main.host.register(style, style === "pixel_art" ? () => new PixelArtPack() : PACKS_3D[style]);
+  main.host.setStyle(style, styleJson(style), assetsOf(style));
+  await main.host.prepare(style);
+  main.styles = main.host.discover();
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed(), districtPanels())) {
+    throw new Error("the world did not start");
+  }
+  main.begin();
+  return main;
+}

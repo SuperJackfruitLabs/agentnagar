@@ -3300,7 +3300,7 @@ void main() {
    * page's renderer draws this pack's world once more, in the frame after
    * the ask, through an orthographic camera over `extentM`, at `sizePx`,
    * and the picture is copied off. For that one drawing the people, the
-   * rain and the cut-aways go, the roofs are on, and the light is the
+   * rain, its streaks, the clouds and the cut-aways go, the roofs are on, and the light is the
    * style's map time without rain, at its map exposure, with no haze and
    * the sun's shadow over the whole district; straight after, the world is
    * put back as it was. A request made while one waits replaces it; one
@@ -3373,9 +3373,11 @@ void main() {
   /** Records what the render changes and sets the world up for the map. */
   hideForMap(): void {
     const shown = new Map<Object3D, boolean>();
-    const toHide: Object3D[] = [...this.nodes.values()];
-    if (this.rainNode !== null) {
-      toHide.push(this.rainNode);
+    const toHide: Object3D[] = [...this.nodes.values(), ...this.clouds];
+    for (const extra of [this.rainNode, this.streakNode]) {
+      if (extra !== null) {
+        toHide.push(extra);
+      }
     }
     for (const n of toHide) {
       shown.set(n, n.visible);

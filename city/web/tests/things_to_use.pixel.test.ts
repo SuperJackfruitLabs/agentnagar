@@ -7,10 +7,13 @@
 // either side of its sitters; a meadow is planted inside its lot as clumps
 // carrying their three rustle frames; and an occupant's name tag draws
 // above every world sprite, hidden while the building it is in is closed
-// or keeps its roof. The displays' text surfaces (their chips and compact
-// labels) come with W5: the tests of them, and their halves of the tests
-// that hold a chip and a name tag alike, are left to it.
+// or keeps its roof; and a display's chip or compact label stands on a
+// plate over its face, above the world, hidden in a closed building, and
+// in focus says at most two lines. Godot asks a label's font resource; here
+// the label's CSS face is the style's display face (UiTheme), and without a
+// page that draws, its text is measured by surfaces.ts's rule of thumb.
 
+import { Interact } from "../src/core/interact";
 import { expect, test } from "vitest";
 import * as CityGeometry from "../src/core/city_geometry";
 import type { Dict } from "../src/core/gd";
@@ -19,9 +22,13 @@ import type { NavQuery } from "../src/core/nav_query";
 import type { Main } from "../src/main";
 import type { AnimatedSprite2D } from "../src/styles/pixel_art/canvas";
 import { Node2D, Sprite2D } from "../src/styles/pixel_art/canvas";
-import type { PixelArtPack } from "../src/styles/pixel_art/pack";
+import type { Label2D, Polygon2D } from "../src/styles/pixel_art/canvas";
+import { LABEL_MAX_PX, PixelArtPack } from "../src/styles/pixel_art/pack";
+import * as Surfaces from "../src/styles/surfaces";
+import { UiTheme } from "../src/core/ui/ui_theme";
+import { point } from "../src/core/motion";
 import { StylePack } from "../src/styles/style_pack";
-import { bootedPixelMain } from "./suite";
+import { bootedPixelMain, bootedStyle } from "./suite";
 
 const PIXEL = "pixel_art";
 const DISPLAYS = ["placement:square-noticeboard", "placement:guild-hall-plaque", "placement:library-kiosk"];
@@ -114,8 +121,7 @@ test("pixel art draws the new kinds from its kit", async () => {
 
 // A surface's plate and an occupant's name tag y-sort with the world
 // (LABEL_Z), so a wall, a roof or a lamp in front of one in the sort never
-// draws over it and clips its "Sample" or its name. The plates' half is
-// W5's.
+// draws over it and clips its "Sample" or its name.
 test("a pixel chip or label sorts above every world sprite", async () => {
   const { pack } = await booted();
   const who = "o:labelled";
@@ -127,10 +133,31 @@ test("a pixel chip or label sorts above every world sprite", async () => {
   for (const n of (pack.world as Node2D).findChildren(Sprite2D)) {
     highest = Math.max(highest, n.zIndex);
   }
+  expect(pack.surfaces.size > 0, "pixel art: at least one surface to check").toBe(true);
+  for (const [id, s] of pack.surfaces) {
+    const root = s.node as Node2D;
+    expect(root.zIndex > highest, `pixel art: ${id}'s plate sorts above every world sprite (${root.zIndex} > ${highest})`).toBe(true);
+  }
   expect(pack.tags.has(who), "pixel art: the occupant's name tag exists").toBe(true);
   const z = tagOf(pack, who).zIndex;
   expect(z > highest, `pixel art: an occupant's name tag sorts above every world sprite (${z} > ${highest})`).toBe(true);
   pack.despawn(who);
+});
+
+// A surface inside a closed building is hidden, not merely sorted behind
+// its roof: LABEL_Z draws it above the world, so the y-sort can no longer
+// hide it the way it hides the room itself.
+test("a pixel surface inside a closed building is hidden until it opens", async () => {
+  const { pack } = await booted();
+  const id = "placement:reading-shelf-1";
+  expect(pack.surfaces.has(id), "pixel art: the reading room's shelf is a surface").toBe(true);
+  expect(pack.isOpen("facility:library"), "pixel art: the library starts closed").toBe(false);
+  const node = (): Node2D => pack.surfaces.get(id)?.node as Node2D;
+  expect(node().visible, "pixel art: its chip is hidden while the library is closed").toBe(false);
+  pack.setOpen("facility:library", true);
+  expect(node().visible, "pixel art: its chip shows once the library opens").toBe(true);
+  pack.setOpen("facility:library", false);
+  expect(node().visible, "pixel art: hidden again once it closes").toBe(false);
 });
 
 // An occupant's name tag inside a closed building is hidden the same way
@@ -154,8 +181,8 @@ test("a pixel name tag inside a closed building is hidden until it opens", async
 });
 
 // A kept roof (roofs on) covers an open building as a closed one's does:
-// the name tags inside stay hidden under it, and show when the roof lifts,
-// whichever of the two changes last. The shelf's chip is W5's.
+// the chips and name tags inside stay hidden under it, and show when the
+// roof lifts, whichever of the two changes last.
 test("a pixel chip and name tag inside stay hidden under a kept roof", async () => {
   const { pack } = await booted();
   pack.showNames(true);
@@ -167,11 +194,14 @@ test("a pixel chip and name tag inside stay hidden under a kept roof", async () 
   pack.setKeepRoofs(true);
   pack.setOpen("facility:library", true);
   expect(pack.shellState("facility:library").roof, "pixel art: open with roofs on, the library keeps its roof").toBe(true);
+  const shelf = (): Node2D => pack.surfaces.get("placement:reading-shelf-1")?.node as Node2D;
+  expect(shelf().visible, "pixel art: the shelf's chip stays hidden under the kept roof").toBe(false);
   expect(tagOf(pack, who).visible, "pixel art: the reader's name tag stays hidden under the kept roof").toBe(false);
   pack.setKeepRoofs(false);
+  expect(shelf().visible, "pixel art: the roof lifts: the chip shows").toBe(true);
   expect(tagOf(pack, who).visible, "pixel art: the roof lifts: the name tag shows").toBe(true);
   pack.setKeepRoofs(true);
-  expect(!tagOf(pack, who).visible, "pixel art: roofs on again: hidden").toBe(true);
+  expect(!shelf().visible && !tagOf(pack, who).visible, "pixel art: roofs on again: both hidden").toBe(true);
   pack.despawn(who);
 });
 
@@ -200,7 +230,7 @@ test("pick ignores an occupant inside a closed building", async () => {
 
 // An outdoor name tag is unaffected by any building's state: it shows
 // before anything opens, with every building open, and with every
-// building closed again. The noticeboard's chip is W5's.
+// building closed again.
 test("an outdoor pixel chip and name tag stay visible regardless of any buildings state", async () => {
   const { pack } = await booted();
   pack.showNames(true);
@@ -209,14 +239,18 @@ test("an outdoor pixel chip and name tag stay visible regardless of any building
   pack.spawn(view, "standing");
   pack.updateView(view);
   pack.place(who, new Vec2(-1100, 1000), new Vec2());
+  const chip = (): Node2D => pack.surfaces.get("placement:square-noticeboard")?.node as Node2D;
+  expect(chip().visible, "pixel art: an outdoor chip shows before anything opens").toBe(true);
   expect(tagOf(pack, who).visible, "pixel art: an outdoor name tag shows before anything opens").toBe(true);
   for (const id of pack.shells.keys()) {
     pack.setOpen(id, true);
   }
+  expect(chip().visible, "pixel art: still visible with every building open").toBe(true);
   expect(tagOf(pack, who).visible, "pixel art: still visible with every building open").toBe(true);
   for (const id of pack.shells.keys()) {
     pack.setOpen(id, false);
   }
+  expect(chip().visible, "pixel art: still visible with every building closed").toBe(true);
   expect(tagOf(pack, who).visible, "pixel art: still visible with every building closed").toBe(true);
   pack.despawn(who);
 });
@@ -361,5 +395,102 @@ test("a pixel meadow is planted inside its lot with rustle frames", async () => 
         expect(lot.grow(-reach + 1e-4).hasPoint(at), `pixel art: ${id}'s clump at ${shown(at)} stands wholly inside its lot as ${f}`).toBe(true);
       }
     }
+  }
+});
+
+/** Placement `id`'s stand anchor in the world, ground cm. */
+function standOf(main: Main, id: string): Vec2 {
+  const p = main.manifest.city.districts.flatMap((d: Dict) => d.placements).find((q: Dict) => q.id === id);
+  const kind: Dict = StylePack.kinds()[String(p.kind)];
+  const a = (kind.anchors as Dict[]).find((x) => x.type === "stand") as Dict;
+  return Interact.worldPoint(point(p.at), Math.trunc(Number(p.facing ?? 0)), point(a.at));
+}
+
+function drawnLines(pack: PixelArtPack, id: string): string[] {
+  return ((pack.surfaces.get(id)?.node as Node2D).getNode("Text") as Label2D).text.split("\n");
+}
+
+/**
+ * The compact label of surface `id`: at most two lines, each on one row
+ * within the label's width at a whole-number scale of the pixel font's
+ * grid, "Sample" first for sample content, on a plate that holds it,
+ * centred over the drawn face and standing over its top.
+ */
+function assertCompact(pack: PixelArtPack, id: string, ui: Dict): void {
+  const s = pack.surfaces.get(id) as Dict;
+  const root = s.node as Node2D;
+  const label = root.getNode("Text") as Label2D;
+  const lines = label.text.split("\n");
+  expect(lines.length <= 2, `pixel art: ${id}'s label is two lines at most (${label.text})`).toBe(true);
+  if (s.panel?.sample === true) {
+    expect(lines[0], `pixel art: ${id}'s label says Sample first`).toBe("Sample");
+  }
+  expect(label.font, `pixel art: ${id}'s label is in the pixel font`).toBe(UiTheme.fromStyle(pack.style).displayFont);
+  expect(label.fontSize % Math.trunc(Number(ui.pixel_base)), `pixel art: ${id}'s label is a whole-number scale of its grid`).toBe(0);
+  for (const line of lines) {
+    const w = PixelArtPack.widest(label, [line], label.fontSize);
+    expect(w <= LABEL_MAX_PX, `pixel art: ${id}'s line '${line}' fits on one row (${w} px)`).toBe(true);
+    expect(w <= label.size.x + 0.5, `pixel art: ${id}'s line '${line}' is within the label`).toBe(true);
+  }
+  const face = pack.displayFace(id) as { y: number; size: Vec2 };
+  const plate = root.getNode("Plate") as Node2D;
+  const edge = (plate.getNode("Edge") as Polygon2D).polygon;
+  const pw = edge[2].x;
+  const ph = edge[2].y;
+  const inside = label.pos.x >= plate.pos.x && label.pos.y >= plate.pos.y && label.pos.x + label.size.x <= plate.pos.x + pw && label.pos.y + label.size.y <= plate.pos.y + ph;
+  expect(inside, `pixel art: ${id}'s plate holds its label`).toBe(true);
+  expect(plate.pos.y + ph <= -Math.round((face.y + face.size.y / 2.0) * 16.0), `pixel art: ${id}'s plate stands over the face's top`).toBe(true);
+  expect(Math.abs(plate.pos.x + pw / 2.0) <= 1.0, `pixel art: ${id}'s plate is centred over its face`).toBe(true);
+}
+
+// Pixel art draws a display's text only as a compact label: at most two
+// lines, "Sample" and the title, or for other content the title and the
+// first headline where it fits on a line, in the pixel font on its grid,
+// on a plate over the drawn face. Only the display the player targets, or
+// else the nearest within reach, shows it; every other display, near or
+// far, shows its chip. Bookshelves (no drawn face) show only their chip.
+test("a pixel display shows a compact label only when it is the focus", async () => {
+  // Its displays show the district's sample panels, as Godot's boot reads them.
+  const main = await bootedStyle(PIXEL);
+  const pack = main.host.pack as PixelArtPack;
+  const ui: Dict = pack.style.ui;
+  for (const id of DISPLAYS) {
+    const s = pack.surfaces.get(id) as Dict;
+    const chip = Surfaces.text(s, Surfaces.FAR, 0);
+    const t = degToRad(Number(s.facing));
+    const normal = new Vec2(Math.sin(t), -Math.cos(t));
+    const at6 = (s.pos as Vec2).add(normal.mul(600.0));
+    pack.updateSurfaces(at6);
+    expect(s.level, `pixel art: ${id} at 6 m is near`).toBe(Surfaces.NEAR);
+    expect(drawnLines(pack, id), `pixel art: ${id} near but not the focus shows its chip`).toEqual([chip]);
+    pack.updateSurfaces(standOf(main, id));
+    expect(pack.surfaceFocus, `pixel art: ${id} is the nearest display within reach of its stand`).toBe(id);
+    assertCompact(pack, id, ui);
+    pack.updateSurfaces(at6, "", id);
+    expect(pack.surfaceFocus, "pixel art: the targeted display is the focus").toBe(id);
+    assertCompact(pack, id, ui);
+    const own = s.panel;
+    s.panel = pack.surfaces.get("placement:square-noticeboard")?.panel;
+    pack.showSurface(id, s.level);
+    assertCompact(pack, id, ui);
+    expect(drawnLines(pack, id), `pixel art: ${id} shows Sample and the title`).toEqual(["Sample", "Notices from the city"]);
+    s.panel = { type: "Notices", title: "Board", items: [{ date: "09-27", headline: "Tram" }] };
+    pack.showSurface(id, s.level);
+    expect(drawnLines(pack, id), `pixel art: ${id} shows the title and a short headline`).toEqual(["Board", "09-27 · Tram"]);
+    s.panel = { type: "Notices", title: "Board", items: [{ date: "2026-09-27", headline: "The boulevard tram runs to the Avenue" }] };
+    pack.showSurface(id, s.level);
+    expect(drawnLines(pack, id), `pixel art: ${id} leaves out a headline too long for a line`).toEqual(["Board"]);
+    s.panel = own;
+    pack.showSurface(id, s.level);
+  }
+  const shelf = "placement:reading-shelf-1";
+  const sh = pack.surfaces.get(shelf) as Dict;
+  pack.updateSurfaces(sh.pos as Vec2, "", shelf);
+  expect(pack.surfaceFocus, "pixel art: the shelf is the focus").toBe(shelf);
+  expect(drawnLines(pack, shelf), "pixel art: a bookshelf shows only its chip").toEqual([Surfaces.text(sh, Surfaces.FAR, 0)]);
+  pack.updateSurfaces(null);
+  expect(pack.surfaceFocus, "pixel art: no focus with no one").toBe("");
+  for (const id of DISPLAYS) {
+    expect(drawnLines(pack, id), `pixel art: ${id} far shows its chip`).toEqual([Surfaces.text(pack.surfaces.get(id) as Dict, Surfaces.FAR, 0)]);
   }
 });

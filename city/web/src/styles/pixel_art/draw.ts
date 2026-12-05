@@ -546,7 +546,7 @@ export class PixelDraw extends Group {
     const lines = label.text.split("\n");
     // In world pixels: the outline's reach round the glyphs, and a line's height.
     const pad = Math.ceil(label.outlineSize / 2) + 1;
-    const lineH = Math.ceil(label.fontSize * 1.4);
+    const lineH = label.lineHeight > 0 ? label.lineHeight : Math.ceil(label.fontSize * 1.4);
     const widths = lines.map((l) => ctx.measureText(l).width / scale);
     const boxW = Math.max(label.size.x, Math.ceil(Math.max(...widths, 0)));
     const w = Math.ceil((boxW + pad * 2) * scale);

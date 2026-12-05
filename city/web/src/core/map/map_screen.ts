@@ -377,7 +377,13 @@ export class MapScreen extends Screen {
 
   /** The address of a category's icon (or "you"), or "" for none. */
   static icon(category: string): string {
-    return category !== "" && (category === "you" || CATEGORIES.includes(category)) ? `${CityPaths.base()}map/${category}.svg` : "";
+    if (category === "" || !(category === "you" || CATEGORIES.includes(category))) {
+      return "";
+    }
+    const path = `${CityPaths.base()}map/${category}.svg`;
+    // Whole, so a CSS url() through a custom property (the icons' masks)
+    // reads it from the page, not from the style sheet's folder.
+    return typeof document !== "undefined" && typeof document.baseURI === "string" ? new URL(path, document.baseURI).href : path;
   }
 
   static categoryWord(category: string): string {
@@ -1097,10 +1103,12 @@ export class MapScreen extends Screen {
     return true;
   }
 
-  /** A point of a pointer event in the map area's own pixels. */
-  private areaPoint(e: MouseEvent): Vec2 {
+  /** A point of a pointer event in the map area's own pixels; null for an event that has none. */
+  private areaPoint(e: MouseEvent): Vec2 | null {
     const r = this.mapArea.getBoundingClientRect();
-    return new Vec2(e.clientX - r.left, e.clientY - r.top);
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    return Number.isFinite(x) && Number.isFinite(y) ? new Vec2(x, y) : null;
   }
 
   /** The wheel zooms about the pointer: a notch at a time (a trackpad's many small steps add up to notches). */
@@ -1890,6 +1898,11 @@ export class MapScreen extends Screen {
       const fill = on ? ui.colour("panel").lerp(colour, 0.25) : ui.colour("panel");
       b.style.setProperty("--fill", fill.css());
       b.style.setProperty("--fill-hover", fill.lerp(colour, 0.12).css());
+      // Godot's flat boxes, whatever the skin's button: set on the element,
+      // over a frame skin's own button rule.
+      b.style.background = "var(--fill)";
+      b.style.borderStyle = "solid";
+      b.style.padding = "0 12px";
       b.style.borderColor = (on ? colour : ui.colour("panel_edge")).css();
       b.style.borderWidth = `${on ? 3 : 1}px`;
       b.style.borderRadius = `${radius}px`;

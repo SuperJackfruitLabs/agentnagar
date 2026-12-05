@@ -151,6 +151,22 @@ function measuringContext(): CanvasRenderingContext2D | null {
 }
 
 /**
+ * `line`'s width in CSS font `font` (as Font.get_string_size), and the
+ * face's height; without a page that draws, reckoned at 0.55 of the size
+ * a letter and 1.2 a line, `size` being the font's size in pixels.
+ */
+export function measureLine(line: string, font: string, size: number): Vec2 {
+  const g = measuringContext();
+  if (g === null) {
+    return new Vec2(line.length * size * 0.55, Math.ceil(size * 1.2));
+  }
+  g.font = font;
+  const m = g.measureText(line);
+  const h = (m.fontBoundingBoxAscent ?? 0) + (m.fontBoundingBoxDescent ?? 0);
+  return new Vec2(m.width, h > 0 ? Math.ceil(h) : Math.ceil(size * 1.2));
+}
+
+/**
  * Godot's Label3D, as the 3D packs draw a display's text with it: flat
  * text on a quad that reads from its +Z side, a pixel of its font
  * `pixelSize` metres, wrapped by word to `width` pixels (AUTOWRAP_WORD_SMART),

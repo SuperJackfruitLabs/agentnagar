@@ -80,6 +80,8 @@ export interface MapPicture {
   /** The colour a plain picture is filled with; "" for a drawn one. */
   colour: string;
   standIn: boolean;
+  /** Pixel art's plan, pixel for pixel (its pixels are read by the tests). */
+  plan?: { width: number; height: number; hexAt(x: number, y: number): string };
 }
 
 /** A picture `width` by `height` of `colour` all over. */

@@ -1,29 +1,246 @@
 // @vitest-environment happy-dom
-// Follows city/godot/tests/test_panels.gd: what a name tag says of someone
+// Follows city/godot/tests/test_panels.gd: the overlay for each panel type
+// and for inspecting, "Sample" in every view, scrolling and leaving it by
+// controller, the surfaces' level of detail far, near and open, the map's
+// List tab reading the displays as text, what a name tag says of someone
 // using a thing, and the player's reading and inspecting in play with the
-// overlay (PanelScreen). Godot's fixture pack and low-poly are voxel here.
-// The rest of that file (the overlay's panel types, the surfaces at three
-// distances, the map's list) is the displays' phase's (W5).
+// overlay.
+//
+// Godot's overlay is a ScreenStack in the window; here one in the test's
+// page. A page here lays nothing out, so the overlay's scroll has no end
+// below to keep to (PanelScreen.scrollBy): "a long panel is taller than
+// its window" is not asked. Godot's fixture pack and low-poly are voxel
+// here.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { CityWorld } from "../src/core/city_world";
 import type { Dict } from "../src/core/gd";
-import type { Vec2 } from "../src/core/gd";
+import { Vec2, degToRad } from "../src/core/gd";
 import type { InputEvent } from "../src/core/input_router";
-import { InputMap, JOY, KEY } from "../src/core/input_router";
+import { AXIS, InputMap, JOY, KEY } from "../src/core/input_router";
 import type { Interact } from "../src/core/interact";
+import { MapModel } from "../src/core/map/map_model";
+import { MapScreen } from "../src/core/map/map_screen";
 import type { NavQuery } from "../src/core/nav_query";
 import type { PlayerWorld } from "../src/core/player";
-import { PanelScreen } from "../src/core/ui/panel_screen";
+import { NOTHING_TO_READ, PanelScreen, SCROLL_STEP } from "../src/core/ui/panel_screen";
+import { ScreenStack } from "../src/core/ui/screen_stack";
 import { RebindScreen } from "../src/core/ui/screens/rebind";
-import { StylePack } from "../src/styles/style_pack";
+import { UiTheme } from "../src/core/ui/ui_theme";
 import { OFFER_AFTER_S } from "../src/main";
 import type { Main } from "../src/main";
-import { DISTRICT, bootedMainInPage } from "./suite";
+import { Pack3D, SURFACE_LIFT_M } from "../src/styles/pack_3d";
+import type { Node2D } from "../src/styles/pixel_art/canvas";
+import type { Label2D } from "../src/styles/pixel_art/canvas";
+import { StylePack } from "../src/styles/style_pack";
+import type { Label3D } from "../src/styles/surfaces";
+import * as Surfaces from "../src/styles/surfaces";
+import { DISTRICT, bootedInPageWithPanels, bootedMainInPage, cityModule, styleJson } from "./suite";
+
+vi.setConfig({ testTimeout: 180_000 });
 
 const NOTICEBOARD = "placement:square-noticeboard";
+const UNBOUND_SHELF = "placement:commons-bookshelf";
+
+const NOTICES: Dict = {
+  type: "Notices",
+  title: "From the Square",
+  sample: true,
+  items: [
+    { date: "2026-09-20", headline: "v0.0.3 · Trams run", body: "Trams run the boulevard." },
+    { date: "2026-09-10", headline: "v0.0.2 · The map", body: "The map opens with M." },
+    { date: "2026-09-01", headline: "v0.0.1 · The district", body: "The district opens." },
+    { date: "2026-08-20", headline: "v0.0.0 · The plan", body: "The plan is written." },
+  ],
+};
+const SHELF_PANEL: Dict = { type: "Shelf", title: "The vision", sample: true, spines: [{ title: "A maker city", subtitle: "docs/vision/VISION.md" }, { title: "People", subtitle: "" }] };
+const PLAQUE_PANEL: Dict = { type: "Plaque", title: "The Guild hall", text: "Where makers work.", sample: true };
+
+function kind(id: string): Dict {
+  return StylePack.kinds()[id];
+}
+
+/** A stack in the page, skinned by `style`, with an overlay pushed and opened. */
+async function overlay(panel: Dict, kindId: string, reading: boolean, style = "lowpoly_tropical", source = ""): Promise<[ScreenStack, PanelScreen]> {
+  await cityModule();
+  document.body.replaceChildren();
+  const stack = new ScreenStack(document.body);
+  stack.setTheme(UiTheme.fromStyle(styleJson(style)));
+  const screen = new PanelScreen();
+  stack.push(screen);
+  screen.open("placement:x", panel, kind(kindId), reading, source);
+  return [stack, screen];
+}
+
+function roles(screen: PanelScreen): string[] {
+  return [...screen.content.children].map((l) => String((l as HTMLElement).dataset.role));
+}
+
+function texts(screen: PanelScreen, role: string): string[] {
+  return [...screen.content.children].filter((l) => (l as HTMLElement).dataset.role === role).map((l) => l.textContent ?? "");
+}
+
+function key(code: number, pressed = true): InputEvent {
+  return { type: "key", keycode: code, physical: code, pressed, echo: false, shift: false };
+}
+
+function pad(button: number, pressed = true): InputEvent {
+  return { type: "joy_button", device: 0, button, pressed };
+}
+
+function axis(a: number, value: number): InputEvent {
+  return { type: "joy_motion", device: 0, axis: a, value };
+}
+
+/** An event pushed to a stack with no main: its steps, in dispatch's order. */
+function send(stack: ScreenStack, e: InputEvent): void {
+  if (!stack.input(e) && !stack.guiInput(e)) {
+    stack.unhandledInput(e);
+  }
+}
+
+// ---- The overlay ----
+
+test("the overlay shows each panel type and the inspect card", async () => {
+  let [, s] = await overlay(NOTICES, "noticeboard", true);
+  expect(texts(s, "name"), "notices: the kind's name").toEqual(["Noticeboard"]);
+  expect(texts(s, "title"), "notices: the title").toEqual(["From the Square"]);
+  expect(texts(s, "headline"), "notices: every item's date and headline").toEqual(["2026-09-20 · v0.0.3 · Trams run", "2026-09-10 · v0.0.2 · The map", "2026-09-01 · v0.0.1 · The district", "2026-08-20 · v0.0.0 · The plan"]);
+  expect(texts(s, "body"), "notices: every item's body").toEqual(["Trams run the boulevard.", "The map opens with M.", "The district opens.", "The plan is written."]);
+  [, s] = await overlay(SHELF_PANEL, "bookshelf", true);
+  expect(texts(s, "headline"), "shelf: every spine").toEqual(["A maker city", "People"]);
+  expect(texts(s, "body"), "shelf: the subtitles it has").toEqual(["docs/vision/VISION.md"]);
+  [, s] = await overlay(PLAQUE_PANEL, "plaque", true);
+  expect([texts(s, "title"), texts(s, "body")], "plaque: title and text").toEqual([["The Guild hall"], ["Where makers work."]]);
+  [, s] = await overlay({}, "kiosk", true);
+  expect(texts(s, "empty"), "unbound: nothing to read yet").toEqual([NOTHING_TO_READ]);
+  expect(s.text().includes("Sample"), "unbound: no Sample").toBe(false);
+  // Inspect: what it is, what it is for, and where its content comes from.
+  [, s] = await overlay(NOTICES, "noticeboard", false, "lowpoly_tropical", "sample");
+  expect(texts(s, "description"), "inspect: the description").toEqual([String(kind("noticeboard").description)]);
+  expect(texts(s, "verbs"), "inspect: its verbs, Inspect last").toEqual(["You can: Read, Inspect"]);
+  expect(texts(s, "source"), "inspect: the source when bound").toEqual(["Shows: From the Square, from the sample source"]);
+  expect(texts(s, "headline").length === 0 && texts(s, "body").length === 0, "inspect: none of the items").toBe(true);
+  [, s] = await overlay({}, "kiosk", false);
+  expect(texts(s, "verbs"), "a kiosk is browsed").toEqual(["You can: Browse, Inspect"]);
+  expect(texts(s, "source").length, "unbound: no source").toBe(0);
+});
+
+test("sample shows in every view", async () => {
+  for (const reading of [true, false]) {
+    const [, s] = await overlay(NOTICES, "noticeboard", reading);
+    const mark = s.line("sample");
+    expect(mark !== null && mark.textContent === "Sample" && !mark.hidden, `the overlay says Sample (read ${reading})`).toBe(true);
+    expect(roles(s).slice(0, 2), `under the name (read ${reading})`).toEqual(["name", "sample"]);
+  }
+  const [, live] = await overlay({ ...NOTICES, sample: false }, "noticeboard", true);
+  expect(live.line("sample"), "live content is not marked").toBe(null);
+  const surface = { id: NOTICEBOARD, name: "Noticeboard", panel: NOTICES };
+  expect(Surfaces.text(surface, Surfaces.FAR, 3), "the surface far: its chip, marked").toBe("Noticeboard · Sample");
+  expect(Surfaces.text(surface, Surfaces.NEAR, 3).startsWith("Sample\n"), "the surface near: marked").toBe(true);
+  const model = new MapModel();
+  model.addThings([{ id: NOTICEBOARD, name: "Noticeboard", pos: new Vec2(0, 0), panel: NOTICES }]);
+  expect(MapScreen.thingRowText(model.things.get(NOTICEBOARD) as never).includes("Sample"), "the List row: marked").toBe(true);
+});
+
+test("the overlay scrolls and closes by controller", async () => {
+  const long: Dict = { ...NOTICES, items: [...NOTICES.items] };
+  for (let i = 0; i < 40; i++) {
+    long.items.push({ date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`, headline: `Notice ${i}`, body: "A body long enough to wrap onto a second line in the overlay's width." });
+  }
+  for (const close of [pad(JOY.B), key(KEY.ESCAPE)]) {
+    const [stack, s] = await overlay(long, "noticeboard", true);
+    expect(s.scrolled(), "it opens at the top").toBe(0);
+    expect(document.activeElement, "Close holds the focus").toBe(s.closeButton);
+    send(stack, pad(JOY.DOWN));
+    send(stack, pad(JOY.DOWN));
+    expect(s.scrolled(), "the d-pad scrolls down").toBe(SCROLL_STEP * 2);
+    send(stack, key(KEY.UP));
+    expect(s.scrolled(), "the arrows scroll up").toBe(SCROLL_STEP);
+    send(stack, axis(AXIS.RIGHT_Y, 1.0));
+    s.process(0.1);
+    expect(s.scrolled() > SCROLL_STEP, "a stick held down scrolls on").toBe(true);
+    send(stack, axis(AXIS.RIGHT_Y, 0.0));
+    const at = s.scrolled();
+    s.process(0.1);
+    expect(s.scrolled(), "and stops when let go").toBe(at);
+    expect(stack.top(), "still open").toBe(s);
+    send(stack, close);
+    expect(stack.screens.length, "it leaves").toBe(0);
+  }
+});
+
+// ---- In play (a camera standing where the player would) ----
+
+/** What a surface's node draws: a 3D pack's Label3D, or pixel art's label on its plate. */
+function textDrawn(node: unknown): string {
+  return (node as Label3D).isMesh === true ? (node as Label3D).text : ((node as Node2D).getNode("Text") as Label2D).text;
+}
+
+test("a surface is a chip far headlines near and everything open", async () => {
+  for (const style of ["lowpoly_tropical", "pixel_art"]) {
+    const main = await bootedInPageWithPanels(["--crowd=0", "--as=none"], style);
+    const pack = main.host.pack as StylePack;
+    const s = pack.surfaces.get(NOTICEBOARD) as Dict;
+    const t = degToRad(Number(s.facing));
+    const normal = new Vec2(Math.sin(t), -Math.cos(t));
+    const panel: Dict = s.panel;
+    expect(panel.type, "the board's panel").toBe("Notices");
+    const headlines = Surfaces.headlines(panel);
+    // 20 m out in front: the chip.
+    main.host.updateSurfaces((s.pos as Vec2).add(normal.mul(2000.0)), "");
+    expect(s.level, style + ": 20 m is far").toBe(Surfaces.FAR);
+    expect(pack.surfaceText(NOTICEBOARD), style + ": the chip").toBe("Noticeboard · Sample");
+    // 6 m: the headlines, the first three, and nothing more.
+    main.host.updateSurfaces((s.pos as Vec2).add(normal.mul(600.0)), "");
+    expect(s.level, style + ": 6 m is near").toBe(Surfaces.NEAR);
+    const near = pack.surfaceText(NOTICEBOARD);
+    expect(near.split("\n"), style + ": the headlines").toEqual(["Sample", String(panel.title), ...headlines.slice(0, 3)]);
+    for (const item of panel.items) {
+      expect(near.includes(String(item.body)), style + ": no body near").toBe(false);
+    }
+    const drawn = textDrawn(s.node);
+    if (style === "lowpoly_tropical") {
+      expect(drawn, style + ": drawn").toBe(near);
+    } else {
+      expect(drawn, style + ": drawn near, not the focus: the chip").toBe("Noticeboard · Sample");
+      main.host.updateSurfaces((s.pos as Vec2).add(normal.mul(600.0)), "", NOTICEBOARD);
+      expect(textDrawn(s.node), style + ": drawn as the focus: Sample and the title").toBe("Sample\n" + String(panel.title));
+    }
+    // Open: the overlay, with everything.
+    const placement = main.manifest.city.districts.flatMap((d: Dict) => d.placements).find((p: Dict) => p.id === NOTICEBOARD);
+    main.interaction.openPanel({ type: "placement", target: NOTICEBOARD, kind: placement.kind }, true);
+    main.process(0.05);
+    expect(s.level, style + ": open while its overlay is").toBe(Surfaces.OPEN);
+    const overlayShown = main.stack.top() as PanelScreen;
+    for (const item of panel.items) {
+      expect(overlayShown.text().includes(String(item.body)), style + ": the overlay has every body").toBe(true);
+    }
+    for (const line of near.split("\n")) {
+      expect(overlayShown.text().includes(line), style + ": the surface says nothing the overlay lacks: " + line).toBe(true);
+    }
+    main.stack.back();
+    if (style === "lowpoly_tropical") {
+      const label = s.node as Label3D;
+      label.updateMatrixWorld(true);
+      const out = label.getWorldDirection(new (label.position.constructor as new () => typeof label.position)());
+      expect(new Vec2(out.x, out.z).normalized().dot(normal) > 0.99, "3D: the text faces out of the board").toBe(true);
+      const face = (pack as Pack3D).displayFace(NOTICEBOARD);
+      expect(face !== null, "3D: the kit's noticeboard draws its face").toBe(true);
+      const e = (face as NonNullable<typeof face>).elements;
+      const mount = new Vec2(e[12], e[14]).add(normal.mul(SURFACE_LIFT_M));
+      expect(new Vec2(label.position.x, label.position.z).distanceTo(mount) < 0.01, "3D: on its drawn face").toBe(true);
+      expect(mount.distanceTo((s.pos as Vec2).div(100.0)) < 0.1, "3D: by its display anchor").toBe(true);
+    } else {
+      const text = (s.node as Node2D).getNode("Text") as Label2D;
+      const ui: Dict = styleJson(style).ui;
+      expect(text.fontSize % Math.trunc(Number(ui.pixel_base)), "pixel art: a whole-number scale of the grid").toBe(0);
+      expect(text.font, "pixel art: the pixel font").toBe(UiTheme.fromStyle(styleJson(style)).displayFont);
+    }
+  }
+});
 
 test("the name tag says what someone is using", () => {
   const pack = new StylePack();
@@ -156,12 +373,8 @@ function prompt(main: Main): string {
   return main.hud.prompt.hidden ? "" : (main.hud.promptLabel.textContent ?? "");
 }
 
-function key(code: number, pressed = true): InputEvent {
-  return { type: "key", keycode: code, physical: code, pressed, echo: false, shift: false };
-}
-
 /** Sends `event` through the page's path (main.ts's dispatch), as a player's press arrives, and lets it go again. */
-function send(main: Main, event: InputEvent): void {
+function press(main: Main, event: InputEvent): void {
   main.dispatch(event);
   if (event.type === "key" || event.type === "joy_button") {
     main.dispatch({ ...event, pressed: false } as InputEvent);
@@ -238,14 +451,14 @@ test("leaving the overlay while a tram arrives gives the world back", async () =
     if (!(main.stack.top() instanceof PanelScreen)) {
       main.interaction.act(board, 1);
     }
-    send(main, close);
+    press(main, close);
     frames(main, 0.05);
     expect(main.stack.top(), `${name}: back in play`).toBe(main.hud);
     expect(main.router.worldEnabled, `${name}: the world takes input`).toBe(true);
     expect(prompt(main), `${name}: the tram's prompt`).toBe("Board");
     expect(main.menu === null || !main.stack.screens.includes(main.menu), `${name}: and no game menu opened`).toBe(true);
   }
-  send(main, key(KEY.SPACE));
+  press(main, key(KEY.SPACE));
   expect(until(main, () => main.player.aboard, 10), "A boards").toBe(true);
 });
 
@@ -295,4 +508,39 @@ test("the overlay opens once the core has the player reading", async () => {
   main.interaction.act(reading, 1);
   expect(sent, "Read reopens the overlay with nothing sent").toEqual([]);
   expect(main.stack.top() instanceof PanelScreen, "and it opens at once").toBe(true);
+});
+
+// ---- The text layer ----
+
+// The List tab lists each place's displays under it, as text; choosing one
+// reads it over the map, and B goes back to the map. (Godot boots its fake
+// pack; here the voxel pack.)
+test("the map list reads the displays as text", async () => {
+  const main: Main = await bootedInPageWithPanels(["--crowd=0", "--as=none"]);
+  main.openMap();
+  const map = main.map as MapScreen;
+  map.setTab("list");
+  expect(map.rowEls.has(NOTICEBOARD), "the noticeboard has a row").toBe(true);
+  expect(map.rowTextOf(NOTICEBOARD), "its row: name, title, Sample").toBe(`Noticeboard   ·   ${main.interaction.panelOf(NOTICEBOARD).title}   ·   Sample`);
+  const unbound = map.rowTextOf(UNBOUND_SHELF);
+  expect(unbound.includes(NOTHING_TO_READ) && !unbound.includes("Sample"), "an unbound shelf says so").toBe(true);
+  const rows = map.model.listRows();
+  const index = rows.findIndex((r) => r.id === NOTICEBOARD);
+  const place = map.model.place(NOTICEBOARD) as NonNullable<ReturnType<MapModel["place"]>>;
+  expect(index > 0 && rows.slice(0, index).some((r) => r.id === place.id), "listed under its place, " + place.name).toBe(true);
+  // Down the list to it, and A reads it.
+  map.select(place.id);
+  const from = rows.findIndex((r) => r.id === place.id);
+  for (let i = 0; i < index - from; i++) {
+    main.dispatch(pad(JOY.DOWN));
+    main.dispatch(pad(JOY.DOWN, false));
+  }
+  expect(map.model.selected, "the d-pad reaches its row").toBe(NOTICEBOARD);
+  main.dispatch(pad(JOY.A));
+  main.dispatch(pad(JOY.A, false));
+  expect(main.stack.top() instanceof PanelScreen, "A reads it").toBe(true);
+  const s = main.stack.top() as PanelScreen;
+  expect(s.reading && s.text().includes("v0.0.3") && s.text().includes("Sample"), "its notices: " + s.text()).toBe(true);
+  main.dispatch(pad(JOY.B));
+  expect(main.stack.top(), "B goes back to the map").toBe(map);
 });
