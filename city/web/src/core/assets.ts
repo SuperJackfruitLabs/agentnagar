@@ -1,0 +1,114 @@
+// Loads a style pack's files for the web client: its kit pieces (GLB), read
+// from where the Godot client keeps them. This file follows no GDScript
+// file: it stands in for Godot's ResourceLoader and scene importer.
+//
+// Godot loads a scene when a pack first asks for it; a page cannot wait
+// inside a function, so a pack's pieces are all fetched and parsed before
+// it is built (`preload`), and `scene` then gives a copy at once, as
+// `load(path).instantiate()` does. Copies share their meshes and materials,
+// as Godot's instances do, and each file's materials are its own.
+
+import type { AnimationClip, Material, Object3D } from "three";
+import { Group, MeshStandardMaterial } from "three";
+import { lit } from "./lit";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
+
+/** Reads a pack file's bytes by its path under the pack's folder. */
+export type Reader = (path: string) => Promise<ArrayBuffer>;
+
+interface Loaded {
+  scene: Group;
+  animations: AnimationClip[];
+  skinned: boolean;
+}
+
+export class Assets {
+  private readonly loaded = new Map<string, Loaded>();
+  /** Paths asked for that could not be read or parsed, with why. */
+  readonly failed = new Map<string, string>();
+  /** How many bytes each file read was. */
+  readonly sizes = new Map<string, number>();
+
+  constructor(private readonly read: Reader) {}
+
+  /** Reads over HTTP from `baseUrl` (a pack's folder, no trailing slash). */
+  static overHttp(baseUrl: string): Assets {
+    return new Assets(async (path) => {
+      const r = await fetch(`${baseUrl}/${path}`);
+      if (!r.ok) {
+        throw new Error(`${r.status} ${r.statusText}`);
+      }
+      return r.arrayBuffer();
+    });
+  }
+
+  /** Fetches and parses every path of `paths` not loaded yet, together. */
+  async preload(paths: Iterable<string>): Promise<void> {
+    const loader = new GLTFLoader();
+    const wanted = [...new Set(paths)].filter((p) => !this.loaded.has(p) && !this.failed.has(p));
+    await Promise.all(
+      wanted.map(async (path) => {
+        try {
+          const bytes = await this.read(path);
+          this.sizes.set(path, bytes.byteLength);
+          const gltf = await loader.parseAsync(bytes, "");
+          let skinned = false;
+          gltf.scene.traverse((o) => {
+            const a = gltf.parser.associations.get(o) as { nodes?: number; meshes?: number; primitives?: number } | undefined;
+            // A node of the file that draws a mesh stands for one
+            // MeshInstance3D; a mesh of several materials is a group of its
+            // surfaces, each marked with its number.
+            if (a !== undefined && a.meshes !== undefined && a.nodes !== undefined) {
+              o.userData.meshNode = true;
+            } else if (a !== undefined && a.primitives !== undefined && a.nodes === undefined) {
+              o.userData.surface = a.primitives;
+            }
+            if ((o as { isSkinnedMesh?: boolean }).isSkinnedMesh === true) {
+              skinned = true;
+            }
+            if ((o as { isMesh?: boolean }).isMesh === true) {
+              // Everything Godot draws casts and takes shadows until a pack
+              // says otherwise.
+              o.castShadow = true;
+              o.receiveShadow = true;
+            }
+            const material = (o as { material?: Material }).material;
+            if (material instanceof MeshStandardMaterial && material.userData.file === undefined) {
+              material.userData.file = path;
+              lit(material);
+            }
+          });
+          this.loaded.set(path, { scene: gltf.scene, animations: gltf.animations, skinned });
+        } catch (e) {
+          this.failed.set(path, e instanceof Error ? e.message : String(e));
+        }
+      }),
+    );
+  }
+
+  has(path: string): boolean {
+    return this.loaded.has(path);
+  }
+
+  /** A new copy of the scene at `path`, or null when it was not loaded. */
+  scene(path: string): Object3D | null {
+    const l = this.loaded.get(path);
+    if (l === undefined) {
+      return null;
+    }
+    const copy = l.skinned ? cloneSkinned(l.scene) : l.scene.clone(true);
+    copy.userData.scenePath = path;
+    return copy;
+  }
+
+  /** The clips of the scene at `path` (shared: never changed by a copy). */
+  animations(path: string): AnimationClip[] {
+    return this.loaded.get(path)?.animations ?? [];
+  }
+
+  /** The scene at `path` as it was loaded, for measuring; not to be added to a world. */
+  prototype(path: string): Object3D | null {
+    return this.loaded.get(path)?.scene ?? null;
+  }
+}

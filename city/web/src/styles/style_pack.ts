@@ -1,0 +1,1048 @@
+// Follows city/godot/styles/style_pack.gd.
+//
+// The interface every style pack implements, and the bookkeeping they
+// share. A pack is a folder under the styles folder holding style.json and
+// its assets, with a pack.ts here that extends this class. It draws only
+// what it is given: the client passes it the viewer's projection, never the
+// world.
+//
+// Not carried over yet, each with the phase that brings it: the soft
+// reticle, the player's marker and first person (W3: the player); the
+// station computer's live feed on a screen (W6); the displays' surfaces and
+// the map's base picture (W5). Their hooks are left out rather than stubbed,
+// so nothing here pretends to do them.
+
+import { Group, Vector3 } from "three";
+import type { Camera, Object3D } from "three";
+import type { Assets } from "../core/assets";
+import { kinds as catalogueKinds } from "../core/catalogue";
+import * as CityGeometry from "../core/city_geometry";
+import { facilitiesOf } from "../core/cutaway";
+import type { Dict } from "../core/gd";
+import { Rect2, Vec2, clampf, degToRad } from "../core/gd";
+import { point } from "../core/motion";
+import { NavQuery } from "../core/nav_query";
+import { free } from "../core/nodes";
+import type { TextSprite } from "../core/text_sprite";
+
+/**
+ * Every semantic key the district can emit but the catalogue's kinds (see
+ * required()); style.json maps each to an asset or treatment, or lists it
+ * under declared_placeholders.
+ */
+export const REQUIRED: Readonly<Record<string, readonly string[]>> = {
+  occupants: ["GuildAgent", "CityRoleAgent", "PersonalAgent", "SimCitizen", "Human"],
+  seats: ["desk", "workstation", "bench", "cafe-table", "reading-chair"],
+  rooms: ["workshop", "commons", "reading-room", "cafe", "cafe-terrace", "plaza", "park", "tram-stop"],
+  exteriors: ["guild-hall", "library", "cafe"],
+  headlines: ["Working", "Waiting", "Queued", "Idle", "Done", "Present", "Offline", "Error", "Stale", "Unknown"],
+  badges: ["Ai", "Simulation"],
+  // How displays draw their panels at each level of detail (Surfaces):
+  // `far` its `icon_key` (`chip`: the kind's name), `near` its headlines'
+  // `colour`, `font_scale` and `max_lines`, and `open` the overlay.
+  surfaces: ["far", "near", "open"],
+};
+
+/** How far a right stick held over drags the view, in pixels a second. */
+export const STICK_DRAG_PX_PER_S = 400;
+/** What someone using a thing is doing, on their name tag, by capability. */
+export const USING_WORDS: Readonly<Record<string, string>> = { sit: "sitting", read: "reading", use: "at a workstation" };
+/**
+ * How far into the screen a walking avatar may go before the view
+ * follows, as a fraction of its size from each edge.
+ */
+export const VIEW_MARGIN = 0.25;
+/** How quickly the view catches up, per second. */
+export const VIEW_FOLLOW_RATE = 4;
+/** The walk clips are timed for this pace, in cm a second. */
+export const WALK_CM_S = 125;
+/** How long a tram's doors take to open or shut, in seconds. */
+export const DOOR_S = 0.4;
+/**
+ * Trams fade over this last stretch before each portal (cm): gone with
+ * their middle at the portal, whole this far inside.
+ */
+export const PORTAL_FADE_CM = 1000;
+
+let tramLayoutShared: Dict = {};
+
+export class StylePack extends Group {
+  static readonly REQUIRED = REQUIRED;
+  static readonly WALK_CM_S = WALK_CM_S;
+  static readonly DOOR_S = DOOR_S;
+  static readonly PORTAL_FADE_CM = PORTAL_FADE_CM;
+
+  style: Dict = {};
+  /** The places this pack was built from (the manifest without its people). */
+  manifest: Dict = {};
+  /** The pack's files, loaded before it is built (see Assets). */
+  assets: Assets | null = null;
+  /** Buildings currently shown open. */
+  openIds = new Set<string>();
+  /** When true, an open building keeps its roof and only its near walls drop. */
+  keepRoofs = false;
+  /** Nodes drawn for scenery items. */
+  sceneryNodes: Object3D[] = [];
+  /**
+   * Placement ID -> the node drawn for it: its own, or for a kind drawn many
+   * at a time, the multimesh holding it (whose `placementIds` lists its
+   * instances' placements in order). See tagPlacement.
+   */
+  placementNodes = new Map<string, Object3D>();
+  /**
+   * What the pack scatters of its own beyond the placements (moored boats,
+   * clutter): [{node, rectCm}], each rect the ground it stands on. None may
+   * lie within 10 cm of a walkable cell (CityGeometry.clearOfWalkable).
+   */
+  decor: { node: Object3D; rectCm: Rect2 }[] = [];
+  /** The pack's folder's name, as its style is asked for. */
+  packDir = "";
+  /** id -> the occupant's name tag; refreshLabel keeps its text and visibility current. */
+  labels = new Map<string, TextSprite>();
+  /** Keys this pack was asked for but has no mapping for, as "section/key". */
+  missing: string[] = [];
+  /** id -> the occupant's root node. */
+  nodes = new Map<string, Object3D>();
+  /** id -> the occupant's latest view from the projection. */
+  views = new Map<string, Dict>();
+  namesOn = false;
+  selected = "";
+  hovered = "";
+  /** The viewer the projection was made for: "public" or a person's city ID. */
+  viewer = "public";
+  /** The local player's occupant; "" for none. */
+  playerId = "";
+  /**
+   * What the pack was last told, recorded the same way by every pack (packs
+   * call super in their overrides).
+   */
+  poses = new Map<string, string>();
+  /** id -> the pace someone is shown walking at, in cm a second. */
+  strides = new Map<string, number>();
+  headlines = new Map<string, string>();
+  minutes = -1;
+  /**
+   * The player's Low graphics quality: a pack that can draw more cheaply
+   * does so while this is on.
+   */
+  qualityLow = false;
+  /** Calm mode: the view cut rather than eased when it follows the avatar. */
+  calm = false;
+  /** The player's look settings, handed to the cameras by `applyLook`. */
+  lookScale = 1;
+  stickScale = 1;
+  invertY = false;
+  /** How hard it rains, 0 to 1, as the host eases it; a pack draws it. */
+  rain = 0;
+  /** The size of the view the pack is drawn in, in CSS pixels. */
+  viewSize = new Vec2(1280, 720);
+
+  /** Nodes drawn for the transit lines' tracks, in the manifest's order. */
+  trackNodes: Object3D[] = [];
+  /** Bridges walkers cross: {a, b, width} in metres. */
+  bridges: CityGeometry.Bridge[] = [];
+  /** Wall runs the first-person eye keeps clear of: {a, b, half} in metres. */
+  walls: CityGeometry.Wall[] = [];
+
+  /**
+   * Every workstation drawn with a screen the in-world monitor lights: its
+   * seat's or placement's ID -> the state last shown, "idle" (the style's
+   * dark screen) or "in_use" (its glow).
+   */
+  screens = new Map<string, string>();
+
+  // ---- Vehicles and their riders ----
+
+  /** id -> a vehicle's root node, drawn from the projection's vehicles. */
+  vehicleNodes = new Map<string, Object3D>();
+  /** id -> the vehicle's latest view. */
+  vehicleViews = new Map<string, Dict>();
+  /** id -> [front (cm), heading (degrees)] it was last stood at. */
+  vehiclePlaces = new Map<string, [Vec2, number]>();
+  /** id -> whether its doors are shown open. */
+  doors = new Map<string, boolean>();
+  /**
+   * Occupant id -> the vehicle it rides inside, and its place there (cm,
+   * in the vehicle's frame; see seatRider).
+   */
+  riders = new Map<string, string>();
+  riderOffsets = new Map<string, Vec2>();
+
+  /** The walkable grid the layout carries, made when first asked for. */
+  private walkable: NavQuery | null = null;
+  /**
+   * Each line's tracks as vehicleOpacity measures them, made once:
+   * "<line id>:<direction index>" -> {track (cm points), length (cm)}.
+   */
+  private readonly opacityTracks = new Map<string, { track: Vec2[]; length: number } | null>();
+
+  setup(s: Dict): void {
+    this.style = s;
+  }
+
+  /**
+   * The mapping for `key` in `section`, or {placeholder: true} after noting
+   * the gap. A pack never borrows another pack's art.
+   */
+  resolve(section: string, key: string): Dict {
+    const entry = this.style[section]?.[key];
+    if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
+      return entry;
+    }
+    const name = section + "/" + key;
+    if (!this.missing.includes(name)) {
+      this.missing.push(name);
+    }
+    return { placeholder: true };
+  }
+
+  /** Required keys neither mapped nor declared as placeholders. */
+  static unmapped(s: Dict): string[] {
+    const declared: string[] = s.declared_placeholders ?? [];
+    const out: string[] = [];
+    const keys = StylePack.required();
+    for (const section of Object.keys(keys)) {
+      for (const key of keys[section]) {
+        const name = section + "/" + key;
+        if (!(key in (s[section] ?? {})) && !declared.includes(name)) {
+          out.push(name);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The catalogue's kinds by ID, in its order, as the core carries them. */
+  static kinds(): Readonly<Record<string, Dict>> {
+    return catalogueKinds();
+  }
+
+  /**
+   * Every key style.json maps: REQUIRED, and under "props" every kind of the
+   * catalogue, which a style skins as a placement of it. A kind drawn from
+   * another section says which: {"seat": key} (the seats section's art),
+   * {"building": key} (the exteriors'), {"block": height class} (the
+   * townscape's lots) or {"vehicle": true} (the trams the projection runs).
+   */
+  static required(): Record<string, readonly string[]> {
+    return { ...REQUIRED, props: Object.keys(StylePack.kinds()) };
+  }
+
+  static occupantKey(view: Dict): string {
+    return String(view.kind?.type ?? "Unknown");
+  }
+
+  /**
+   * The text of an occupant's name tag: name, badge, what it is using
+   * ("reading", "sitting"), and the task summary only when the projection
+   * carries one.
+   */
+  labelText(id: string): string {
+    const v: Dict = this.views.get(id) ?? {};
+    const parts = [String(v.display_name ?? id)];
+    const kind: Dict = v.kind ?? {};
+    if (kind.type === "PersonalAgent" && kind.owner === this.viewer) {
+      parts.push("· your agent");
+    } else if (v.badge === "Ai") {
+      parts.push("· AI");
+    } else if (v.badge === "Simulation") {
+      parts.push("· simulation");
+    }
+    const using = v.using;
+    if (using !== null && typeof using === "object") {
+      const capability = String(using.capability ?? "");
+      parts.push("· " + (USING_WORDS[capability] ?? capability));
+    }
+    let text = parts.join(" ");
+    if ((v.task_summary ?? null) !== null) {
+      text += "\n" + String(v.task_summary);
+    }
+    return text;
+  }
+
+  labelVisible(id: string): boolean {
+    return this.namesOn || id === this.selected || id === this.hovered;
+  }
+
+  // ---- Scenery, buildings and cameras (shared bookkeeping) ----
+
+  /**
+   * Draws every scenery item (packs implement makeScenery()), then the
+   * rails of every transit line in the manifest, a node a track (packs
+   * implement makeTrack()).
+   */
+  buildScenery(items: readonly Dict[]): void {
+    for (const item of items) {
+      const kind = String(item.kind ?? "");
+      if (kind === "bridge") {
+        const ends = CityGeometry.sceneryPoints(item);
+        this.bridges.push({ a: ends[0], b: ends[1], width: Number(item.width ?? 400) / 100 });
+      }
+      const node = this.makeScenery(item);
+      if (node !== null) {
+        this.styleNode(node);
+        node.userData.kind = kind;
+        node.userData.scenery = kind;
+        this.sceneryParent().add(node);
+        this.sceneryNodes.push(node);
+      }
+    }
+    for (const line of this.manifest.lines ?? []) {
+      const count = (line.tracks ?? []).length;
+      for (let index = 0; index < count; index++) {
+        const node = this.makeTrack(line, index);
+        if (node !== null) {
+          this.styleNode(node);
+          node.name = `Track_${String(line.id).replaceAll(":", "_")}_${index}`;
+          node.userData.line = String(line.id);
+          node.userData.scenery = "track";
+          this.sceneryParent().add(node);
+          this.trackNodes.push(node);
+        }
+      }
+    }
+  }
+
+  /**
+   * Warns of a placement whose kind is drawn from elsewhere, naming the
+   * kind and the section its art is in: a building stands as a facility and
+   * a vehicle runs on a line, never as a district placement. True when it
+   * is one (the pack then marks its spot with a placeholder).
+   */
+  warnDrawnElsewhere(id: string, kind: string, entry: Dict): boolean {
+    let section = "";
+    if ("building" in entry) {
+      section = `the exteriors section (${entry.building}), drawn for a facility`;
+    } else if ("vehicle" in entry) {
+      section = "the vehicle a line's projection runs";
+    }
+    if (section === "") {
+      return false;
+    }
+    console.warn(`${id} is a ${kind} placement, but a ${kind}'s art is ${section}; a placeholder marks it`);
+    return true;
+  }
+
+  /**
+   * Records `node` as what was drawn for placement `id`, tagged with its ID
+   * so tools can tell whose it is.
+   */
+  tagPlacement(node: Object3D, id: string): void {
+    node.userData.placementId = id;
+    this.placementNodes.set(id, node);
+  }
+
+  /**
+   * Records a multimesh drawing several placements, one an instance, tagged
+   * with their IDs in instance order.
+   */
+  tagPlacements(node: Object3D, ids: readonly string[]): void {
+    node.userData.placementIds = [...ids];
+    for (const id of ids) {
+      this.placementNodes.set(id, node);
+    }
+  }
+
+  // ---- Workstation screens ----
+
+  /** Records the screen drawn for workstation `id`, idle, for the monitor. */
+  addScreen(id: string): void {
+    this.screens.set(id, "idle");
+  }
+
+  /**
+   * Shows workstation `id`'s screen as `state` ("idle" or "in_use");
+   * nothing for a desk drawn without a screen, and nothing drawn again when
+   * nothing changed.
+   */
+  showScreen(id: string, state: string): void {
+    if (!this.screens.has(id) || this.screens.get(id) === state) {
+      return;
+    }
+    this.screens.set(id, state);
+    this.drawScreen(id, state);
+  }
+
+  /** Draws what showScreen recorded for `id`; the pack's own. */
+  protected drawScreen(_id: string, _state: string): void {}
+
+  /**
+   * The walkable grid the layout carries (see NavQuery.fromLayout), for
+   * keeping the pack's own scatter off walkable ground; an empty grid when
+   * the manifest has none.
+   */
+  walkableGrid(): NavQuery {
+    if (this.walkable === null) {
+      this.walkable = NavQuery.fromLayout(this.manifest);
+    }
+    return this.walkable;
+  }
+
+  /**
+   * Whether scatter of the pack's own may stand on `rectM` (metres): no
+   * walkable cell's centre within 10 cm of it. Recorded in `decor` when it
+   * may.
+   */
+  placeDecor(node: Object3D, rectM: Rect2): boolean {
+    const x = Math.floor(rectM.x * 100);
+    const y = Math.floor(rectM.y * 100);
+    const rectCm = new Rect2(x, y, Math.ceil(rectM.w * 100), Math.ceil(rectM.h * 100));
+    if (!CityGeometry.clearOfWalkable(this.walkableGrid(), rectCm)) {
+      return false;
+    }
+    this.decor.push({ node, rectCm });
+    return true;
+  }
+
+  /**
+   * How high the ground a walker stands on is at `pM` (metres): a bridge's
+   * deck, by the style's `bridge_deck` and `bridge_ramp`; 0 elsewhere.
+   */
+  deckAt(pM: Vec2): number {
+    return CityGeometry.deckHeight(this.bridges, pM, Number(this.style.bridge_deck ?? 0), Number(this.style.bridge_ramp ?? 0));
+  }
+
+  /**
+   * A style's finishing touch on everything it builds (the world, each
+   * scenery item, each person, each repaint); none by default.
+   */
+  protected styleNode(_node: Object3D): void {}
+
+  /** Where scenery nodes go (a 2D pack sorts them with its world). */
+  sceneryParent(): Object3D {
+    return this;
+  }
+
+  sceneryCount(): number {
+    return this.sceneryNodes.length;
+  }
+
+  /** Buildings this pack draws as whole volumes. */
+  facilityIds(): string[] {
+    return [...facilitiesOf(this.manifest).keys()];
+  }
+
+  setOpen(id: string, open: boolean): void {
+    if (open) {
+      this.openIds.add(id);
+    } else {
+      this.openIds.delete(id);
+    }
+    this.applyOpen(id, open);
+  }
+
+  /** Keeps roofs on open buildings (or lets them lift), re-showing those open. */
+  setKeepRoofs(on: boolean): void {
+    if (this.keepRoofs === on) {
+      return;
+    }
+    this.keepRoofs = on;
+    for (const id of this.openIds) {
+      this.applyOpen(id, true);
+    }
+  }
+
+  isOpen(id: string): boolean {
+    return this.openIds.has(id);
+  }
+
+  /** Where the camera is over the ground, in centimetres, or null (2D packs). */
+  cameraGroundPos(): Vec2 | null {
+    return null;
+  }
+
+  // ---- Plants that sway (see SoftContacts) ----
+
+  /**
+   * The clumps the pack drew on soft ground, as SoftContacts.bind takes
+   * them; packs that draw any say.
+   */
+  softInstances(): { multimesh: Object3D; reach: number }[] {
+    return [];
+  }
+
+  /**
+   * Where occupant `id` (one of `nodes`) is drawn on the ground now, in
+   * metres; null when the pack cannot say.
+   */
+  drawnGround(_id: string): Vec2 | null {
+    return null;
+  }
+
+  /**
+   * The ground point, in metres, that plants sway round (people farther
+   * than SoftContacts.REACH_M from it part nothing): the middle of the
+   * camera's view, or null with none. Packs say where theirs is.
+   */
+  swayCentre(): Vec2 | null {
+    return null;
+  }
+
+  cameraPresets(): string[] {
+    return [];
+  }
+
+  /** How a building is drawn now: {roof: shown}. Empty if it has no shell. */
+  shellState(_id: string): Dict {
+    return {};
+  }
+
+  setCameraPreset(_name: string): boolean {
+    return false;
+  }
+
+  /**
+   * Zooms one notch in (1) or out (-1). The controller's triggers reach the
+   * pack as the wheel notch it already handles, so both zoom the same way.
+   */
+  zoomStep(_direction: number): void {}
+
+  /**
+   * Orbits a 3D view or pans a 2D one by the right stick's `v` over `delta`
+   * seconds, as a right-drag of the mouse does: the stick pushed right turns
+   * or pans the view to the right.
+   */
+  orbit(_v: Vec2, _delta: number): void {}
+
+  /** The camera the pack is seen through now, or null (2D packs). */
+  activeCamera(): Camera | null {
+    return null;
+  }
+
+  /**
+   * Overhead, eases the view after a walking avatar at `posCm` once it
+   * leaves the middle of the screen, so it never walks off it; it moves
+   * the view only as far as brings the avatar back to that middle's edge.
+   */
+  keepInView(posCm: Vec2, delta: number): void {
+    const s = this.screenAt(posCm);
+    if (s === null) {
+      return;
+    }
+    const rect = new Rect2(0, 0, this.viewSize.x, this.viewSize.y);
+    const inner = rect.grow(0).growIndividual(-rect.w * VIEW_MARGIN, -rect.h * VIEW_MARGIN, -rect.w * VIEW_MARGIN, -rect.h * VIEW_MARGIN);
+    if (inner.hasPoint(s)) {
+      return;
+    }
+    // Calm mode never swings the view: it cuts once, putting the avatar
+    // back in the middle of the screen.
+    if (this.calm) {
+      const middle = this.groundAt(rect.center());
+      if (middle !== null) {
+        this.shiftView(posCm.sub(middle));
+      }
+      return;
+    }
+    const edge = this.groundAt(new Vec2(clampf(s.x, inner.x, inner.endX), clampf(s.y, inner.y, inner.endY)));
+    if (edge === null) {
+      return;
+    }
+    this.shiftView(posCm.sub(edge).mul(1 - Math.exp(-VIEW_FOLLOW_RATE * delta)));
+  }
+
+  /** Moves the overhead view by `groundCm` over the ground. */
+  shiftView(_groundCm: Vec2): void {}
+
+  // ---- The title's camera ----
+
+  /**
+   * Behind the title the view drifts slowly (on), or holds where it is
+   * (off). None by default.
+   */
+  titleDrift(_on: boolean): void {}
+
+  /**
+   * Moves the view to `groundCm` over `seconds`, as Explore does from the
+   * title down into play; at 0 it cuts. With `keepView` the view only
+   * slides there, keeping the heading and the distance it has. None by
+   * default.
+   */
+  flyTo(_groundCm: Vec2, _seconds: number, _keepView = false): void {}
+
+  /**
+   * Lets go of a mouse drag of the view, as if its button had been
+   * released. Nothing to let go of by default.
+   */
+  endDrag(): void {}
+
+  // ---- Between the screen and the ground ----
+
+  /** The ground point, in centimetres, under a screen position (CSS pixels), or null. */
+  groundAt(screenPos: Vec2): Vec2 | null {
+    const cam = this.activeCamera();
+    if (cam === null) {
+      return null;
+    }
+    cam.updateMatrixWorld(true);
+    const origin = new Vector3().setFromMatrixPosition(cam.matrixWorld);
+    const ray = new Vector3((screenPos.x / this.viewSize.x) * 2 - 1, 1 - (screenPos.y / this.viewSize.y) * 2, 0.5).unproject(cam).sub(origin).normalize();
+    if (ray.y > -0.0001) {
+      return null;
+    }
+    const hit = origin.addScaledVector(ray, -origin.y / ray.y);
+    return new Vec2(hit.x * 100, hit.z * 100);
+  }
+
+  /** Where a ground point, in centimetres, is on screen (CSS pixels), or null. */
+  screenAt(groundCm: Vec2): Vec2 | null {
+    const cam = this.activeCamera();
+    if (cam === null) {
+      return null;
+    }
+    cam.updateMatrixWorld(true);
+    const p = new Vector3(groundCm.x / 100, 0, groundCm.y / 100);
+    // Behind the camera it is on no screen.
+    if (p.clone().applyMatrix4(cam.matrixWorldInverse).z > 0) {
+      return null;
+    }
+    p.project(cam);
+    return new Vec2(((p.x + 1) / 2) * this.viewSize.x, ((1 - p.y) / 2) * this.viewSize.y);
+  }
+
+  /**
+   * A direction on screen (x right, y down) as a unit direction on the
+   * ground (x east, y south): up the screen is away from a 3D camera.
+   * Without a view, screen up is north.
+   */
+  groundDirection(screenDir: Vec2): Vec2 {
+    if (screenDir.isZero()) {
+      return new Vec2();
+    }
+    const cam = this.activeCamera();
+    if (cam !== null) {
+      cam.updateMatrixWorld(true);
+      const bx = new Vector3();
+      const by = new Vector3();
+      const bz = new Vector3();
+      cam.matrixWorld.extractBasis(bx, by, bz);
+      const right = new Vec2(bx.x, bx.z);
+      // Away from the camera: its view direction and its up, each laid
+      // flat, never both vanish.
+      const ahead = new Vec2(-bz.x, -bz.z).add(new Vec2(by.x, by.z));
+      return right.normalized().mul(screenDir.x).sub(ahead.normalized().mul(screenDir.y)).normalized();
+    }
+    return screenDir.normalized();
+  }
+
+  // ---- The local player ----
+
+  /**
+   * The world records a look's outfit as `outfit`; packs choose clothes by
+   * `palette`, as the crowd's profiles give it. An outfit stands in for a
+   * missing palette.
+   */
+  protected static dressed(view: Dict): Dict {
+    const looks: Dict = view.appearance ?? {};
+    if (!("outfit" in looks) || "palette" in looks) {
+      return view;
+    }
+    return { ...view, appearance: { ...looks, palette: looks.outfit } };
+  }
+
+  // ---- What each pack implements ----
+
+  /** Makes the node for one scenery item (water, bridge, street or fence). */
+  makeScenery(_item: Dict): Object3D | null {
+    return null;
+  }
+
+  /**
+   * Makes the rails of track `index` (0 east, 1 west) of transit line
+   * `line` (see CityGeometry.trackPoints), or null to draw none.
+   */
+  makeTrack(_line: Dict, _index: number): Object3D | null {
+    return null;
+  }
+
+  /**
+   * Makes the node for one vehicle from its view: its front at the node's
+   * origin, running along the node's own x. A pack draws its own tram; by
+   * default there is nothing to see.
+   */
+  makeVehicle(_view: Dict): Object3D {
+    return new Group();
+  }
+
+  /** Where vehicle nodes go; by default with the people. */
+  vehicleParent(): Object3D {
+    return this.occupantParent();
+  }
+
+  /**
+   * Stands vehicle `id`'s node with its front at `posCm`, heading
+   * `heading` degrees clockwise from north. Packs call super.
+   */
+  placeVehicle(id: string, posCm: Vec2, heading: number): void {
+    this.vehiclePlaces.set(id, [posCm, heading]);
+  }
+
+  /**
+   * Puts rider `id`'s node, now a child of its vehicle's node, at `localCm`
+   * in the vehicle's own frame (x ahead of its front, y to the left of the
+   * way it runs), facing the way it runs.
+   */
+  seatRider(_id: string, _localCm: Vec2): void {}
+
+  /** Shows a building open (roof faded, near walls down) or closed. */
+  applyOpen(_id: string, _open: boolean): void {}
+
+  /** Builds the static world from the manifest; false if it cannot. */
+  buildWorld(_manifest: Dict): boolean {
+    return true;
+  }
+
+  /** Makes the node for one occupant. */
+  makeOccupant(_view: Dict): Object3D {
+    return new Group();
+  }
+
+  /** Drops what the pack keeps about `id` beyond its node. */
+  protected forget(id: string): void {
+    this.labels.delete(id);
+  }
+
+  /** Where occupant nodes go. */
+  occupantParent(): Object3D {
+    return this;
+  }
+
+  place(_id: string, _posCm: Vec2, _dir: Vec2): void {}
+
+  setPose(id: string, pose: string): void {
+    this.poses.set(id, pose);
+  }
+
+  /**
+   * Sets the pace `id` is shown walking at, so feet keep to the ground: a
+   * short tick's steps or a faster clock quicken or slow the walk cycle.
+   */
+  setStride(id: string, cmS: number): void {
+    const was = this.strides.get(id);
+    if (was !== undefined && Math.abs(was - cmS) < 0.5) {
+      return;
+    }
+    this.strides.set(id, cmS);
+    this.restride(id);
+  }
+
+  /** How fast `id`'s walk cycle plays, as a multiple of its timed pace. */
+  strideScale(id: string): number {
+    return Math.max(0, this.strides.get(id) ?? WALK_CM_S) / WALK_CM_S;
+  }
+
+  /** Applies a changed stride to `id`'s walk cycle. */
+  protected restride(_id: string): void {}
+
+  setPresence(id: string, headline: string): void {
+    this.headlines.set(id, headline);
+  }
+
+  setTimeOfDay(m: number): void {
+    this.minutes = m;
+  }
+
+  setRain(amount: number): void {
+    this.rain = amount;
+  }
+
+  /**
+   * Whether `id` is in view (a pack that knows may say not, and is then
+   * moved less often).
+   */
+  isSeen(_id: string): boolean {
+    return true;
+  }
+
+  /**
+   * Every how many frames `id` need be moved: 1 when it shows large, more
+   * when it is small on screen (a pack that knows says).
+   */
+  moveEvery(_id: string): number {
+    return 1;
+  }
+
+  /**
+   * The light at `m` minutes past midnight, fractions included, eased every
+   * frame between ticks. Packs whose light only switches at dusk and dawn
+   * leave it alone.
+   */
+  setDaylight(_m: number): void {}
+
+  /** Shows or hides one occupant's name tag, per labelVisible(). */
+  refreshLabel(id: string): void {
+    const label = this.labels.get(id);
+    if (label !== undefined) {
+      label.text = this.labelText(id);
+      label.show(this.labelVisible(id));
+    }
+  }
+
+  /**
+   * Every file of the pack it loads at run time, as paths under its folder:
+   * what the page fetches before the pack is built, and what a build of the
+   * site copies. None by default.
+   */
+  assetPaths(): string[] {
+    return [];
+  }
+
+  /** A path inside this pack's folder (they are asked of `assets` as they are). */
+  asset(path: string): string {
+    return path;
+  }
+
+  /** The occupant under a screen position, or "". */
+  pick(_screenPos: Vec2): string {
+    return "";
+  }
+
+  // ---- Shared bookkeeping ----
+
+  spawn(view: Dict, pose: string): void {
+    const id: string = view.id;
+    if (this.nodes.has(id)) {
+      this.despawn(id);
+    }
+    view = StylePack.dressed(view);
+    this.views.set(id, view);
+    const node = this.makeOccupant(view);
+    node.userData.occupant = id;
+    this.trim(node);
+    this.styleNode(node);
+    this.occupantParent().add(node);
+    this.nodes.set(id, node);
+    this.setPose(id, pose);
+    this.setPresence(id, String(view.presence?.headline ?? "Unknown"));
+    this.refreshLabel(id);
+  }
+
+  /**
+   * Hands `lookScale` and `invertY` to the cameras that turn with the
+   * mouse. The stick's own sensitivity is applied in `orbit`.
+   */
+  applyLook(): void {}
+
+  /**
+   * Called once the pack is the one shown: after the pack before it has
+   * been torn down, so settings made here are not undone by the one going.
+   */
+  onShown(): void {}
+
+  /**
+   * Drops what a dressed occupant will never show (a pack that builds
+   * people from kits says what).
+   */
+  protected trim(_node: Object3D): void {}
+
+  updateView(view: Dict): void {
+    this.views.set(view.id, StylePack.dressed(view));
+    this.refreshLabel(view.id);
+  }
+
+  despawn(id: string): void {
+    this.riders.delete(id);
+    this.riderOffsets.delete(id);
+    free(this.nodes.get(id));
+    this.nodes.delete(id);
+    this.views.delete(id);
+    this.labels.delete(id);
+    this.poses.delete(id);
+    this.strides.delete(id);
+    this.headlines.delete(id);
+  }
+
+  // ---- Vehicles and their riders ----
+
+  /** Draws a vehicle from its view, standing where the view has it. */
+  spawnVehicle(view: Dict): void {
+    const id: string = view.id;
+    if (this.vehicleNodes.has(id)) {
+      this.despawnVehicle(id);
+    }
+    this.vehicleViews.set(id, view);
+    const node = this.makeVehicle(view);
+    node.name = "Vehicle_" + id.replaceAll(":", "_");
+    node.userData.vehicle = id;
+    this.styleNode(node);
+    this.vehicleParent().add(node);
+    this.vehicleNodes.set(id, node);
+    this.setDoors(id, Boolean(view.doors_open ?? false));
+    this.placeVehicle(id, point(view.pos ?? {}), Number(view.heading ?? 90));
+  }
+
+  /** Keeps vehicle `id`'s latest view; the host eases it along its track. */
+  updateVehicle(view: Dict): void {
+    this.vehicleViews.set(view.id, view);
+  }
+
+  /** Shows vehicle `id`'s doors open or shut. Packs call super. */
+  setDoors(id: string, open: boolean): void {
+    this.doors.set(id, open);
+  }
+
+  /**
+   * Removes vehicle `id`. Anyone still drawn inside it is set down among
+   * the people first, never freed with it.
+   */
+  despawnVehicle(id: string): void {
+    for (const [rider, vehicle] of [...this.riders]) {
+      if (vehicle === id) {
+        this.stepOff(rider);
+      }
+    }
+    free(this.vehicleNodes.get(id));
+    this.vehicleNodes.delete(id);
+    this.vehicleViews.delete(id);
+    this.vehiclePlaces.delete(id);
+    this.doors.delete(id);
+  }
+
+  /**
+   * Draws occupant `id` inside vehicle `vehicleId` at `localCm` (see
+   * seatRider): its node becomes a child of the vehicle's, so it rides
+   * along with no placing of its own.
+   */
+  board(id: string, vehicleId: string, localCm: Vec2): void {
+    const node = this.nodes.get(id);
+    const vehicle = this.vehicleNodes.get(vehicleId);
+    if (node === undefined || vehicle === undefined) {
+      return;
+    }
+    if (node.parent !== vehicle) {
+      vehicle.add(node);
+    }
+    this.riders.set(id, vehicleId);
+    this.riderOffsets.set(id, localCm);
+    this.seatRider(id, localCm);
+  }
+
+  /**
+   * Sets occupant `id` down among the people where it is shown, the same
+   * node, out of the vehicle it rode; the host then places it.
+   */
+  stepOff(id: string): void {
+    this.riders.delete(id);
+    this.riderOffsets.delete(id);
+    const node = this.nodes.get(id);
+    if (node !== undefined && node.parent !== this.occupantParent()) {
+      // Kept where it is shown: reparent(..., true) in Godot.
+      this.occupantParent().attach(node);
+    }
+  }
+
+  // ---- Tram doors and portals ----
+
+  /**
+   * The shared tram layout the kits build to (tools/styles/shared/
+   * tram_layout.py): length, doors, floor and slots. Read once, with the
+   * pack's files.
+   */
+  static tramLayout(): Dict {
+    return Object.keys(tramLayoutShared).length > 0 ? tramLayoutShared : { floor_cm: 40, door_slide_cm: 60 };
+  }
+
+  static setTramLayout(layout: Dict | null): void {
+    tramLayoutShared = layout ?? {};
+  }
+
+  /**
+   * Track `index` (0 east, 1 west) of line `lineId` and its vehicles'
+   * length, from the manifest the first time they are asked for.
+   */
+  private opacityTrack(lineId: string, index: number): { track: Vec2[]; length: number } | null {
+    const key = `${lineId}:${index}`;
+    if (!this.opacityTracks.has(key)) {
+      const line = CityGeometry.lineOf(this.manifest, lineId);
+      this.opacityTracks.set(
+        key,
+        Object.keys(line).length === 0 ? null : { track: CityGeometry.trackPoints(line, index), length: Number(line.vehicle?.length ?? 2050) },
+      );
+    }
+    return this.opacityTracks.get(key) ?? null;
+  }
+
+  /**
+   * How visible vehicle `id` is where it was last stood: 1 inside the line,
+   * fading to 0 as its middle reaches a portal (PORTAL_FADE_CM). Called for
+   * every tram every frame, so the track comes from opacityTrack.
+   */
+  vehicleOpacity(id: string): number {
+    const view: Dict = this.vehicleViews.get(id) ?? {};
+    const place = this.vehiclePlaces.get(id);
+    const index = String(view.direction ?? "east") === "east" ? 0 : 1;
+    const line = this.opacityTrack(String(view.line ?? ""), index);
+    if (place === undefined || line === null) {
+      return 1;
+    }
+    const heading = degToRad(place[1]);
+    const middle = place[0].sub(new Vec2(Math.sin(heading), -Math.cos(heading)).mul(line.length / 2));
+    return clampf(CityGeometry.insidePortals(line.track, middle) / PORTAL_FADE_CM, 0, 1);
+  }
+
+  /**
+   * Which side vehicle `id`'s doors open on: 1 its left, -1 its right, 0
+   * both (it stands at no stop the manifest names).
+   */
+  doorSide(id: string): number {
+    return CityGeometry.platformSide(this.manifest, this.vehicleViews.get(id) ?? {});
+  }
+
+  /**
+   * Vehicle `id`'s door leaves as the pack draws them: [{node, side: "left"
+   * or "right", leaf: "fore" or "aft"}]. Packs with doors say.
+   */
+  doorLeaves(_id: string): Dict[] {
+    return [];
+  }
+
+  /** How far open vehicle `id`'s doors are shown, 0 shut to 1 open. */
+  doorAmount(id: string): number {
+    return this.doors.get(id) === true ? 1 : 0;
+  }
+
+  /**
+   * Moves vehicles' doors, roofs and fades on by `delta` seconds; packs that
+   * animate them say. Called every frame.
+   */
+  animateVehicles(_delta: number): void {}
+
+  /** What the pack does every frame (Godot's _process). */
+  process(_delta: number): void {}
+
+  showNames(on: boolean): void {
+    this.namesOn = on;
+    for (const id of this.nodes.keys()) {
+      this.refreshLabel(id);
+    }
+  }
+
+  setSelected(id: string): void {
+    const previous = this.selected;
+    this.selected = id;
+    for (const x of [previous, id]) {
+      if (this.nodes.has(x)) {
+        this.refreshLabel(x);
+      }
+    }
+  }
+
+  teardown(): void {
+    this.opacityTracks.clear();
+    this.walls.length = 0;
+    this.bridges.length = 0;
+    this.sceneryNodes.length = 0;
+    this.placementNodes.clear();
+    this.screens.clear();
+    this.decor.length = 0;
+    this.walkable = null;
+    this.trackNodes.length = 0;
+    this.openIds.clear();
+    for (const id of [...this.nodes.keys()]) {
+      this.despawn(id);
+    }
+    for (const id of [...this.vehicleNodes.keys()]) {
+      this.despawnVehicle(id);
+    }
+    this.clear();
+  }
+}

@@ -1,0 +1,243 @@
+// Follows city/godot/tests/test_things_to_use.gd, for the 3D styles' half
+// of it as the voxel style draws it (the web client has that style alone):
+// the noticeboard, plaque, kiosk, steps, low wall, fountain and meadow come
+// from the kit; a perch has a seat at each sit anchor, and its sitters are
+// drawn on them; and a meadow is planted inside its lot, as instances whose
+// bend weight (the kit's second UV's x) rises from root to tip. The tests
+// of a display's text are not ported (the displays' surfaces come with W5),
+// nor the pixel-art ones (W7); evidence/w1-tests.md lists each.
+
+import { Vector3 } from "three";
+import type { Object3D } from "three";
+import { expect, test } from "vitest";
+import * as CityGeometry from "../src/core/city_geometry";
+import type { Dict } from "../src/core/gd";
+import { Vec2, Xform2, degToRad, posmod } from "../src/core/gd";
+import type { NavQuery } from "../src/core/nav_query";
+import { meshAabb, surfacesOf, toWorld } from "../src/core/nodes";
+import type { Main } from "../src/main";
+import type { KitTown } from "../src/styles/kit_town";
+import { MEADOW_RANGE_M } from "../src/styles/pack_3d";
+import { StylePack } from "../src/styles/style_pack";
+import type { VoxelPack } from "../src/styles/voxel/pack";
+import { bootedMain } from "./suite";
+
+const STYLE = "voxel";
+const DISPLAYS = ["placement:square-noticeboard", "placement:guild-hall-plaque", "placement:library-kiosk"];
+const PERCHES = ["placement:library-steps", "placement:park-wall-1", "placement:park-wall-2", "placement:square-fountain"];
+// The tram shelters, whose benches are perches too (spec section 1,
+// criterion 2): one on each platform.
+const SHELTERS = [
+  "placement:shelter-square-north-1",
+  "placement:shelter-square-north-2",
+  "placement:shelter-square-south-1",
+  "placement:shelter-avenue-north-1",
+  "placement:shelter-avenue-south-1",
+];
+const MEADOWS = ["placement:park-meadow-1", "placement:park-meadow-2", "placement:park-meadow-3"];
+const NEW_KINDS = ["noticeboard", "plaque", "kiosk", "steps", "low-wall", "fountain-rim", "meadow"];
+
+function booted(): Promise<Main> {
+  return bootedMain(["--crowd=0", "--as=none", "--style=" + STYLE]);
+}
+
+function placementOf(main: Main, id: string): CityGeometry.Placement {
+  const found = CityGeometry.placements(main.manifest).find((p) => p.id === id);
+  if (found === undefined) {
+    throw new Error("no placement " + id);
+  }
+  return found;
+}
+
+/** Anchor `a` of placement `p` in the world: its place (metres) and its facing (degrees). */
+function anchorAt(p: CityGeometry.Placement, a: Dict): { at: Vec2; facing: number } {
+  const turn = new Xform2(degToRad(p.facing), p.pos);
+  return { at: turn.apply(new Vec2(a.at.x / 100, a.at.z / 100)), facing: p.facing + Number(a.facing ?? 0) };
+}
+
+function ground(v: Vector3): Vec2 {
+  return new Vec2(v.x, v.z);
+}
+
+test("every 3d style draws the new kinds from its kit", async () => {
+  const main = await booted();
+  const pack = main.host.pack as VoxelPack;
+  for (const kind of NEW_KINDS) {
+    expect("box" in pack.resolve("props", kind), `${STYLE}: ${kind} is drawn from its kit, not a placeholder box`).toBe(false);
+  }
+  expect(pack.missingScenes, `${STYLE}: no kit piece missing`).toEqual([]);
+  for (const id of [...DISPLAYS, ...PERCHES, ...MEADOWS]) {
+    expect(pack.placementNodes.has(id), `${STYLE}: ${id} is drawn`).toBe(true);
+  }
+});
+
+test("a perch has a seat at each sit anchor", async () => {
+  const main = await booted();
+  const pack = main.host.pack as VoxelPack;
+  for (const id of [...PERCHES, ...SHELTERS]) {
+    const p = placementOf(main, id);
+    const node = pack.placementNodes.get(id) as Object3D;
+    const sits: Dict[] = (StylePack.kinds()[p.kind].anchors as Dict[]).filter((a) => a.type === "sit");
+    expect(sits.length, `${STYLE}: ${id} has sit anchors`).toBeGreaterThan(0);
+    // The body, then a seat per anchor, in the anchors' order.
+    expect(node.children.length, `${STYLE}: ${id} has its body and a seat per sit anchor`).toBe(1 + sits.length);
+    for (let k = 0; k < sits.length; k++) {
+      const seat = node.children[1 + k];
+      const want = anchorAt(p, sits[k]);
+      expect(ground(seat.position).distanceTo(want.at), `${STYLE}: ${id}'s seat ${k} is at its anchor`).toBeLessThan(0.005);
+      const front = new Vector3(0, 0, -1).applyQuaternion(seat.quaternion);
+      const facing = degToRad(want.facing);
+      expect(ground(front).dot(new Vec2(Math.sin(facing), -Math.cos(facing))), `${STYLE}: ${id}'s seat ${k} faces its sitter's way`).toBeGreaterThan(0.99);
+    }
+  }
+});
+
+// One perch of each kind, a tram shelter's bench among them.
+const PERCH_KINDS = ["placement:library-steps", "placement:park-wall-1", "placement:square-fountain", "placement:shelter-square-south-1"];
+
+// A perch's sitter is drawn on its seat: the core keeps a sitter at the
+// middle of the anchor's 25 cm cell, while the seat stands at the anchor
+// itself (up to 12 cm away, and on the fountain's diagonals past the seat's
+// front edge). Sitting after its last move, moved again while it sits, and
+// standing up where the core has it.
+test("a perch sitter is drawn on its seat", async () => {
+  const main = await booted();
+  const pack = main.host.pack as VoxelPack;
+  const nav = main.nav as NavQuery;
+  for (const id of PERCH_KINDS) {
+    const p = placementOf(main, id);
+    const node = pack.placementNodes.get(id) as Object3D;
+    const anchors: Dict[] = StylePack.kinds()[p.kind].anchors;
+    let k = 0;
+    for (let index = 0; index < anchors.length; index++) {
+      if (anchors[index].type !== "sit") {
+        continue;
+      }
+      const seat = node.children[1 + k];
+      k += 1;
+      const want = anchorAt(p, anchors[index]);
+      const core = nav.centre(nav.cellOf(want.at.mul(100)));
+      const who = "o:sitter";
+      const view: Dict = {
+        id: who,
+        kind: { type: "Human", tier: "Registered" },
+        display_name: "Sitter",
+        appearance: { palette: "1", hair: "1" },
+        seat: null,
+        presence: { headline: "Present" },
+        pos: { x: core.x, z: core.y },
+        facing: posmod(Math.trunc(want.facing), 360),
+        using: null,
+      };
+      pack.spawn(view, "standing");
+      pack.place(who, core, new Vec2());
+      view.using = { target: id, capability: "sit", anchor: index };
+      pack.updateView(view);
+      pack.setPose(who, "sitting");
+      const body = pack.nodes.get(who) as Object3D;
+      const on = toWorld(seat);
+      const origin = ground(new Vector3().setFromMatrixPosition(on));
+      const off = ground(body.position).distanceTo(origin);
+      expect(off, `${STYLE}: ${id}'s sitter ${index} is drawn on its seat (the core's place is ${core.div(100).distanceTo(origin).toFixed(3)} m off)`).toBeLessThan(0.03);
+      const front = ground(new Vector3(0, 0, -1).applyQuaternion(body.quaternion)).normalized();
+      const seatFront = ground(new Vector3(0, 0, -1).transformDirection(on)).normalized();
+      expect(front.dot(seatFront), `${STYLE}: ${id}'s sitter ${index} faces as its seat`).toBeGreaterThan(0.99);
+      pack.place(who, core, new Vec2());
+      expect(ground(body.position).distanceTo(origin), `${STYLE}: ${id}'s sitter ${index} stays on its seat as it is placed again`).toBeLessThan(0.03);
+      view.using = null;
+      pack.updateView(view);
+      expect(ground(body.position).distanceTo(core.div(100)), `${STYLE}: ${id}'s sitter ${index} stands up where the core has it`).toBeLessThan(0.001);
+      pack.despawn(who);
+    }
+    expect(k, `${STYLE}: ${id} has a sitter drawn`).toBeGreaterThan(0);
+  }
+});
+
+// How near two clumps of one meadow may stand: neighbours on the grid,
+// each nudged up to 30% of a step toward the other, stay 40% of a step
+// apart, and a step is 12 cm or more on the district's lots, so 4.8 cm.
+const MEADOW_APART_M = 0.045;
+
+/** How far a kit mesh's bounds reach from its origin across the ground. */
+function reachOf(mesh: Object3D): number {
+  const box = meshAabb(mesh);
+  return Math.hypot(Math.max(Math.abs(box.min.x), Math.abs(box.max.x)), Math.max(Math.abs(box.min.z), Math.abs(box.max.z)));
+}
+
+test("a meadow is planted inside its lot with bend weights", async () => {
+  const main = await booted();
+  const pack = main.host.pack as VoxelPack;
+  const town = pack.town as KitTown;
+  const planted = new Map<string, number>();
+  const rootsOf = new Map<string, Vec2[]>();
+  const pieces = new Set<string>();
+  // Godot's MultiMeshInstance3Ds named for the meadow are multimesh groups
+  // here (see KitTown.tiles).
+  const chunks: Object3D[] = [];
+  pack.world?.traverse((n) => {
+    if (n.userData.multimesh === true && n.name.includes("Meadow")) {
+      chunks.push(n);
+    }
+  });
+  expect(chunks.length, `${STYLE}: the meadows are drawn`).toBeGreaterThan(0);
+  for (const n of chunks) {
+    const ids: string[] = n.userData.placementIds;
+    const xforms: { elements: number[] }[] = n.userData.instanceXforms;
+    const piece = String(n.userData.piece);
+    const reach = reachOf(town.meshOf(piece));
+    expect(n.userData.rangeEnd, `${STYLE}: a meadow's chunk is drawn only within ${MEADOW_RANGE_M} m`).toBe(MEADOW_RANGE_M);
+    pieces.add(piece);
+    for (let k = 0; k < ids.length; k++) {
+      planted.set(ids[k], (planted.get(ids[k]) ?? 0) + 1);
+      const e = xforms[k].elements;
+      const at = new Vec2(e[12], e[14]);
+      rootsOf.set(ids[k], [...(rootsOf.get(ids[k]) ?? []), at]);
+      const lot = CityGeometry.lot(placementOf(main, ids[k]));
+      const grown = reach * Math.hypot(e[0], e[1], e[2]);
+      expect(lot.grow(-grown + 1e-4).hasPoint(at), `${STYLE}: ${ids[k]}'s clump ${k} stands wholly inside its lot`).toBe(true);
+    }
+  }
+  for (const id of MEADOWS) {
+    // A clump every 25 cm or so across the lot.
+    const lot = CityGeometry.lot(placementOf(main, id));
+    expect(planted.get(id) ?? 0, `${STYLE}: ${id} is planted`).toBeGreaterThanOrEqual(Math.trunc(((lot.w * lot.h) / 0.0625) * 0.9));
+    // Spread over it, none piled on another along the lot's edges.
+    const roots = rootsOf.get(id) ?? [];
+    let closest = Infinity;
+    for (let a = 0; a < roots.length; a++) {
+      for (let b = a + 1; b < roots.length; b++) {
+        closest = Math.min(closest, roots[a].distanceTo(roots[b]));
+      }
+    }
+    expect(closest, `${STYLE}: ${id}'s clumps stand apart`).toBeGreaterThanOrEqual(MEADOW_APART_M);
+  }
+  expect(pieces.size, `${STYLE}: grass and flower clumps`).toBe(2);
+  for (const piece of pieces) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    let root = Infinity;
+    let tip = -Infinity;
+    for (const surface of surfacesOf(town.meshOf(piece))) {
+      const verts = surface.geometry.getAttribute("position");
+      // The kit's second UV, as the loader names it.
+      const uv2 = surface.geometry.getAttribute("uv1");
+      expect(uv2 !== undefined, `${STYLE}: a clump carries its second UV`).toBe(true);
+      if (uv2 === undefined) {
+        continue;
+      }
+      for (let v = 0; v < verts.count; v++) {
+        const weight = uv2.getX(v);
+        lo = Math.min(lo, weight);
+        hi = Math.max(hi, weight);
+        if (verts.getY(v) < 0.01) {
+          root = Math.min(root, weight);
+        }
+        if (verts.getY(v) > 0.4) {
+          tip = Math.max(tip, weight);
+        }
+      }
+    }
+    expect(Math.abs(lo) < 0.01 && Math.abs(hi - 1) < 0.01, `${STYLE}: bend weights run 0 to 1 (${lo.toFixed(2)}..${hi.toFixed(2)})`).toBe(true);
+    expect(root < 0.01 && tip > 0.99, `${STYLE}: 0 at the roots, 1 at the tips`).toBe(true);
+  }
+});
