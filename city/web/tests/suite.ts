@@ -18,6 +18,7 @@ import { Main } from "../src/main";
 import { WorldDriver } from "../src/core/world_driver";
 import { StylePack } from "../src/styles/style_pack";
 import { VoxelPack } from "../src/styles/voxel/pack";
+import type { SampleFiles } from "../src/core/station/sample_source";
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const CITY = resolve(web, "..");
@@ -151,4 +152,23 @@ export async function bootedMain(args: readonly string[]): Promise<Main> {
     throw new Error("the voxel pack was not shown: " + main.host.lastError);
   }
   return main;
+}
+
+/** The Godot project's folder, where the sample station's recording is. */
+export const GODOT = join(CITY, "godot");
+
+/**
+ * The sample station's recording, read from city/godot/ as Godot reads it
+ * from its project: `sample_station/station.json` and the like, or null.
+ */
+export function sampleFiles(): SampleFiles {
+  return {
+    read: (path: string): Uint8Array | null => {
+      try {
+        return new Uint8Array(readFileSync(join(GODOT, path)));
+      } catch {
+        return null;
+      }
+    },
+  };
 }
