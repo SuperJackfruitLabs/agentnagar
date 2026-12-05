@@ -4,11 +4,12 @@
 // pack across a whole day.
 //
 // Godot boots main.gd; src/main.ts needs a page and a canvas, so the driver,
-// the model and the host are wired here as it wires them. There is one
-// style to switch through so far (voxel), built afresh from the model each
-// time, and no player to join.
+// the model and the host are wired here as it wires them. The styles to
+// switch through are the five 3D packs (the pixel-art pack is not in this
+// client yet), each built afresh from the model, and there is no player to
+// join.
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { CityWorld } from "../src/core/city_world";
 import type { Dict } from "../src/core/gd";
 import { idiv } from "../src/core/gd";
@@ -16,7 +17,11 @@ import { Motion } from "../src/core/motion";
 import { SceneModel } from "../src/core/scene_model";
 import type { WorldDriver } from "../src/core/world_driver";
 import type { StylePack } from "../src/styles/style_pack";
-import { driver, voxelHost } from "./suite";
+import { STYLES_3D, driver, hostWith } from "./suite";
+
+// The day is run through five packs, each built three times over: more time
+// than a test is given by default, on a busy machine.
+vi.setConfig({ testTimeout: 180_000 });
 
 function publicProjection(d: WorldDriver): Dict {
   return JSON.parse((d.world as CityWorld).projectJson("public"));
@@ -45,7 +50,7 @@ function publicVehicles(d: WorldDriver): string[] {
 }
 
 test("one day through every style", async () => {
-  const host = await voxelHost();
+  const host = await hostWith();
   const { d } = await driver(false, 60);
   const model = new SceneModel();
   const motion = new Motion();
@@ -59,8 +64,8 @@ test("one day through every style", async () => {
   const layout: Dict = JSON.parse((d.world as CityWorld).layoutJson());
   const activate = (dir: string): boolean => host.activate(dir, layout, model, motion, d.tickTime);
   const styles = host.discover();
-  // Godot has four packs and more to switch through; here every pack is one.
-  expect(styles.length, `every style pack: ${styles.length}`).toBeGreaterThanOrEqual(1);
+  expect(styles.length, `every style pack: ${styles.length}`).toBeGreaterThanOrEqual(4);
+  expect(styles, "the five 3D packs, in their order").toEqual(STYLES_3D);
   expect(activate(styles[0]), "booted: " + host.lastError).toBe(true);
   const hours = new Set<number>();
   for (let tick = 1; tick <= 600; tick++) {

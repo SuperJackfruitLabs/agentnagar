@@ -253,8 +253,9 @@ export class Main {
   }
 
   /**
-   * Loads the body font a style names (a Godot FontVariation: a font file
-   * at a weight) and returns its family, or null without one.
+   * Loads the body font a style names (a font file, or a Godot
+   * FontVariation: a font file at a weight) and returns its family, or null
+   * without one.
    */
   private async readFont(dir: string): Promise<string | null> {
     const res: unknown = this.styleOf(dir)?.ui?.font_body;
@@ -262,13 +263,18 @@ export class Main {
     if (typeof res !== "string" || !res.startsWith(prefix) || typeof FontFace === "undefined") {
       return null;
     }
-    const tres = await CityPaths.read(`${CityPaths.stylesDir()}/${res.slice(prefix.length)}`);
-    const file = /path="res:\/\/styles\/([^"]+\.(?:ttf|otf))"/.exec(tres)?.[1];
+    let file: string | undefined = res.slice(prefix.length);
+    let weight = "400";
+    // A style names a font file itself, or a font resource: a file at a weight.
+    if (!/\.(?:ttf|otf)$/.test(file)) {
+      const tres = await CityPaths.read(`${CityPaths.stylesDir()}/${file}`);
+      file = /path="res:\/\/styles\/([^"]+\.(?:ttf|otf))"/.exec(tres)?.[1];
+      // 2003265652 is the OpenType tag 'wght'.
+      weight = /2003265652:\s*(\d+)/.exec(tres)?.[1] ?? "400";
+    }
     if (file === undefined) {
       return null;
     }
-    // 2003265652 is the OpenType tag 'wght'.
-    const weight = /2003265652:\s*(\d+)/.exec(tres)?.[1] ?? "400";
     const family = `city-${dir}-body`;
     try {
       const face = new FontFace(family, `url("${CityPaths.stylesDir()}/${file}")`, { weight: "100 900" });

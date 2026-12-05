@@ -470,6 +470,8 @@ export class Pack3D extends StylePack {
   private readonly iconMaps = new Map<string, Texture>();
   /** The sun's reach as the style's look set it, before any quality change (-1 until first shown). */
   private fullReach = -1.0;
+  /** Ambient occlusion and screen-space reflections as the look set them, before any quality change. */
+  private fullEffects: { ssao: boolean; ssr: boolean } | null = null;
   private shadows: { atlas: number; filter: number } = { atlas: 4096, filter: 2 };
   private readonly frustum = new Frustum();
   private bakedOnce = false;
@@ -1381,6 +1383,14 @@ export class Pack3D extends StylePack {
       this.sunLook.directional_shadow_mode = SHADOW_PARALLEL_2_SPLITS;
     }
     this.sunLook.directional_shadow_max_distance = this.shadowReach();
+    // Ambient occlusion and screen-space reflections as the style's look
+    // set them (a style may say "ssao" itself), and off at Low quality.
+    // Neither is drawn here; the flags are kept as Godot keeps them.
+    if (this.fullEffects === null) {
+      this.fullEffects = { ssao: Boolean(this.style.ssao ?? this.env.ssao_enabled), ssr: this.env.ssr_enabled };
+    }
+    this.env.ssao_enabled = this.fullEffects.ssao && !this.qualityLow;
+    this.env.ssr_enabled = this.fullEffects.ssr && !this.qualityLow;
     this.applySunLook();
   }
 
@@ -3413,6 +3423,9 @@ void main() {
     }
     if (person.far !== null) {
       person.aboard = far;
+      // Aboard, the far body shows from any distance its tram says; off it,
+      // from FAR_M again.
+      person.far.node.userData.rangeBegin = far !== null ? 0.0 : FAR_M;
       if (far !== null) {
         this.showFar(person, far);
       }
@@ -3456,6 +3469,11 @@ void main() {
         m.removeFromParent();
       }
     }
+    // What a style drew round the body goes with it, and is drawn anew.
+    for (const m of [...person.lines, ...(person.far?.lines ?? [])]) {
+      m.removeFromParent();
+    }
+    person.lines = [];
     for (const node of meshNodes(person.model, true)) {
       for (const surface of surfacesOf(node)) {
         surface.layers.set(0);

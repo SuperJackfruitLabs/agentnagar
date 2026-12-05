@@ -199,6 +199,11 @@ export function outline(surfaces: readonly Mesh[], widthPx: number, kept: string
     return null;
   }
   const first = surfaces[0];
+  // Outlined already: the one hull stands.
+  const had = first.userData.inkHull as Mesh | undefined;
+  if (had !== undefined && had.parent !== null) {
+    return had;
+  }
   const fill = new Color();
   const signature =
     kept +
@@ -254,6 +259,7 @@ export function outline(surfaces: readonly Mesh[], widthPx: number, kept: string
     material.uniforms.cityInkViewport.value = target !== null ? target.height : renderer.getDrawingBufferSize(size).y;
   };
   first.parent?.add(hull);
+  first.userData.inkHull = hull;
   return hull;
 }
 

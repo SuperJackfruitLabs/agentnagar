@@ -8,7 +8,9 @@
 // tests/fixtures/fake_pack and broken_pack); here packs are registered by
 // name (see src/core/style_host.ts), so the two fixture packs are written
 // out below and registered under their folders' names, each with the
-// style.json the Godot fixture has.
+// style.json the Godot fixture has. No test here loops over the styles; the
+// one that finds packs in order also finds the five 3D packs this client
+// has in theirs.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,7 +24,7 @@ import { Motion } from "../src/core/motion";
 import { SceneModel } from "../src/core/scene_model";
 import { StyleHost } from "../src/core/style_host";
 import { StylePack } from "../src/styles/style_pack";
-import { CITY, cityModule, districtFeed, districtManifest } from "./suite";
+import { CITY, PACKS_3D, STYLES_3D, cityModule, districtFeed, districtManifest, styleJson } from "./suite";
 
 const FAKE = "fake_pack";
 const BROKEN = "broken_pack";
@@ -134,6 +136,20 @@ function xy(p: Vec2 | undefined): number[] | undefined {
 test("discover finds packs in order", async () => {
   const h = await host();
   expect(h.discover(), "ordered by style.json order").toEqual([FAKE, BROKEN]);
+  // The packs of the styles folder (Godot's `discover()` with no folder
+  // named, which every "for every pack" test loops over): the five 3D
+  // packs, registered here the other way round, are found by their order.
+  const styles = new StyleHost();
+  const orders = new Map<string, number>();
+  for (const dir of [...STYLES_3D].reverse()) {
+    styles.register(dir, PACKS_3D[dir]);
+    expect(styles.discover(), dir + " is not found before its style.json is read").not.toContain(dir);
+    styles.setStyle(dir, styleJson(dir));
+    orders.set(dir, Number(styleJson(dir).order));
+  }
+  const byOrder = [...STYLES_3D].sort((a, b) => (orders.get(a) as number) - (orders.get(b) as number));
+  expect(styles.discover(), "the 3D packs, ordered by style.json order").toEqual(byOrder);
+  expect(styles.discover(), "low-poly, voxel, anime, solarpunk, neon noir").toEqual(["lowpoly_tropical", "voxel", "anime_cel", "solarpunk", "neon_noir"]);
 });
 
 test("switch preserves occupants poses and states", async () => {

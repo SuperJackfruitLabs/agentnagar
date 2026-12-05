@@ -86,7 +86,8 @@ export function siteFiles(): [string, string][] {
         continue;
       }
       add("styles", tres);
-      const font = underStyles(/path="([^"]+\.(?:ttf|otf))"/.exec(readFileSync(join(ROOTS.styles, tres), "utf8"))?.[1]);
+      // A style names a font file itself, or a font resource that names one.
+      const font = /\.(?:ttf|otf)$/.test(tres) ? tres : underStyles(/path="([^"]+\.(?:ttf|otf))"/.exec(readFileSync(join(ROOTS.styles, tres), "utf8"))?.[1]);
       if (font !== null) {
         add("styles", font);
         for (const beside of readdirSync(dirname(join(ROOTS.styles, font)))) {

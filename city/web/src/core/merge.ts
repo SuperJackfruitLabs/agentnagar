@@ -222,7 +222,9 @@ export function setOpacity(meshes: readonly Mesh[], opacity: number): void {
     const key = `${solid.uuid}|${q}`;
     let m = fades.get(key);
     if (m === undefined) {
-      m = faded(solid, solid.opacity * q);
+      // A material with a shader of its own says how it fades (a face plate).
+      const own = solid.userData.fade as ((opacity: number) => MeshStandardMaterial) | undefined;
+      m = typeof own === "function" ? own(solid.opacity * q) : faded(solid, solid.opacity * q);
       if (solid.vertexColors) {
         // A plain material is shared by its kind; its fade is too.
         m = plainMaterial(solid.roughness, solid.metalness, solid.side, `fade${q}`, null, isToon(solid));

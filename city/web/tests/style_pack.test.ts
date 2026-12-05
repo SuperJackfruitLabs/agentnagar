@@ -4,8 +4,8 @@
 // style.json, each placement of the district drawn once and tagged with its
 // ID, and any scatter a pack adds of its own kept off walkable ground.
 //
-// Godot runs each of these for every pack it discovers. Only the voxel pack
-// exists here, so `discover()` gives voxel alone.
+// Godot runs each of these for every pack it discovers. Here `discover()`
+// gives the five 3D packs; the pixel-art pack is not in this client yet.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import { NavQuery } from "../src/core/nav_query";
 import { SceneModel } from "../src/core/scene_model";
 import { isMultimesh } from "../src/styles/kit_town";
 import { StylePack } from "../src/styles/style_pack";
-import { CITY, cityModule, districtLayout, districtManifest, styleJson, voxelHost } from "./suite";
+import { CITY, STYLES_3D, cityModule, districtLayout, districtManifest, hostWith, styleJson } from "./suite";
 
 function manifest(): Dict {
   return JSON.parse(districtManifest());
@@ -105,9 +105,10 @@ describe("style pack", () => {
   // A kind drawn from another section of style.json (a seat's furniture, a
   // building's exterior) names an entry that section has.
   test("every style maps every kind", async () => {
-    const h = await voxelHost();
+    const h = await hostWith();
     const dirs = h.discover();
-    expect(dirs, "the packs this client has").toStrictEqual(["voxel"]);
+    expect(dirs, "the packs this client has").toStrictEqual(["lowpoly_tropical", "voxel", "anime_cel", "solarpunk", "neon_noir"]);
+    expect(dirs, "which are the 3D packs").toStrictEqual([...STYLES_3D]);
     for (const dir of dirs) {
       const style = styleJson(dir);
       expect(StylePack.unmapped(style), dir + " maps every kind").toStrictEqual([]);
@@ -124,7 +125,7 @@ describe("style pack", () => {
   });
 
   test("every pack draws each placement once, tagged with its ID", async () => {
-    const h = await voxelHost();
+    const h = await hostWith();
     const m = manifest();
     const want = CityGeometry.placements(m).map((p) => p.id);
     expect(want.length, "the district's placements").toBe(843);
@@ -161,7 +162,7 @@ describe("style pack", () => {
   // boats, clutter) stands where no walkable cell lies within 10 cm, and no
   // planting is drawn but the placements'.
   test("a pack's own scatter lies clear of walkable cells", async () => {
-    const h = await voxelHost();
+    const h = await hostWith();
     // The district as the client gets it from the core: its places, with
     // the walkable grid.
     const l = await districtLayout();
@@ -194,7 +195,7 @@ describe("style pack", () => {
   // Godot collects the warnings pushed to its log; here they go to the
   // console, which the test listens to while the pack builds.
   test("a building or vehicle placed as a placement is warned of", async () => {
-    const h = await voxelHost();
+    const h = await hostWith();
     const m = manifest();
     m.city.districts[0].placements = [
       { id: "placement:odd-hall", kind: "guild-hall", at: { x: 0, z: 600 } },

@@ -94,5 +94,15 @@ export function faceMaterial(atlas: Texture | null, toon: boolean, choices: Vect
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\n" + CELL_PARS).replace("#include <map_fragment>", cellFragment(blink, true));
   };
   m.customProgramCacheKey = (): string => litKey.call(m) + "|face";
+  // Faded (an offline person, a rider at a portal), the plate is the same
+  // face blended over what is behind it.
+  m.userData.fade = (opacity: number): MeshStandardMaterial => {
+    const f = faceMaterial(atlas, toon, choices, roughness, blink);
+    f.alphaToCoverage = false;
+    f.transparent = true;
+    f.opacity = opacity;
+    f.depthWrite = opacity > 0.5;
+    return f;
+  };
   return m;
 }

@@ -5,9 +5,10 @@
 // and time of day, shows name tags on demand, draws the scenery and the
 // buildings with their cut-away, and offers the cameras.
 //
-// The web client has the voxel pack alone so far, so each "for every pack"
-// test below runs for voxel only; the loops over `discover()` are kept, and
-// take in the other packs as they are registered.
+// Godot runs each "for every pack" test for every pack it discovers. Here
+// `discover()` gives the five 3D packs (low-poly tropical, voxel, cel-shaded
+// anime, solarpunk and neon noir); the pixel-art pack is not in this client
+// yet, and its half of each test is left out with it.
 
 import type { Color, MeshStandardMaterial, Object3D } from "three";
 import { expect, test } from "vitest";
@@ -22,7 +23,7 @@ import { SceneModel } from "../src/core/scene_model";
 import { KitTown, chunksOf } from "../src/styles/kit_town";
 import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
-import { districtLayout, districtManifest, styleJson, voxelHost } from "./suite";
+import { STYLES_3D, districtLayout, districtManifest, hostWith, styleJson } from "./suite";
 
 const KINDS: Dict[] = [
   { type: "GuildAgent" },
@@ -60,18 +61,19 @@ function occupantsModel(): SceneModel {
   return m;
 }
 
-/** The pack shown, as the 3D pack it is (every pack here is one so far). */
+/** The pack shown, as the 3D pack it is (every pack here is one). */
 function shown(h: { pack: StylePack | null }): Pack3D {
   return h.pack as Pack3D;
 }
 
 test("at least one pack is discovered", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   expect(h.discover().length, "a style pack exists under the styles folder").toBeGreaterThanOrEqual(1);
 });
 
 test("every pack honours the contract", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
+  expect(h.discover(), "the 3D packs this client has").toEqual(STYLES_3D);
   for (const dir of h.discover()) {
     const style = styleJson(dir);
     expect(StylePack.unmapped(style), dir + " maps every required key").toEqual([]);
@@ -116,10 +118,10 @@ test("every pack honours the contract", async () => {
 // `surfaces/far`, `near` and `open` is held above, by `unmapped`.
 
 // Not ported: test_2d_occupants_are_depth_sorted_with_the_scenery. It reads
-// the 2D packs alone, and there is none here.
+// the 2D packs alone (pixel art), and there is none here.
 
 test("every pack draws scenery buildings cutaway and cameras", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   const m = manifest();
   const buildings = [...facilitiesOf(m).keys()].sort();
   for (const dir of h.discover()) {
@@ -206,12 +208,14 @@ test("a person looks the same in the 3d styles", async () => {
   // Skin is skin[k % 4], hair colour hair_colours[(k + 1) % 4] and
   // trousers bottoms[(k + k / 4) % 4] for outfit k, as the pixel sheets
   // draw them, so no style reshuffles who someone is.
-  const h = await voxelHost();
+  const h = await hostWith();
+  const looked: string[] = [];
   for (const dir of h.discover()) {
-    // Godot's test names its two kit-person styles; voxel is the one here.
+    // Godot's test names these two styles.
     if (!["lowpoly_tropical", "voxel"].includes(dir)) {
       continue;
     }
+    looked.push(dir);
     expect(h.activate(dir, manifest(), new SceneModel(), new Motion(), 0.0), dir).toBe(true);
     const pack = shown(h);
     for (const k of [0, 2, 5, 7]) {
@@ -232,6 +236,7 @@ test("a person looks the same in the 3d styles", async () => {
       expect(sameColour(hair, wantHair), `${dir} outfit ${k}: hair ${hair.getHexString()}, want ${wantHair.getHexString()}`).toBe(true);
     }
   }
+  expect(looked, "both styles were looked at").toEqual(["lowpoly_tropical", "voxel"]);
 });
 
 /**
@@ -261,7 +266,7 @@ function seatPoints(node: Object3D, seat: Dict, band: Vec2): Vec2[] {
 // round the sitter: a bench's sitter sits in the middle of its length with
 // the backrest close behind, and a café chair is its sitter's width.
 test("the 3d styles seat people on benches and chairs of their own size", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   // The layout the core gives, grid and all, so each seat is fitted to the
   // cells as it is in the city.
   const layout = await districtLayout();
@@ -318,7 +323,7 @@ test("the 3d styles seat people on benches and chairs of their own size", async 
 // walkers by its style's `bridge_deck` (eased up its `bridge_ramp` at
 // each end), and sets them down again on land.
 test("walkers on the bridge stand on its deck", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   for (const dir of h.discover()) {
     expect(h.activate(dir, manifest(), occupantsModel(), new Motion(), 0.0), dir + " builds").toBe(true);
     const pack = h.pack as StylePack;
@@ -334,6 +339,23 @@ test("walkers on the bridge stand on its deck", async () => {
   }
 });
 
-// Not ported: test_no_boat_is_moored_through_the_bridge. The packs here
-// moor no boats (the voxel style has none; they come with the styles that
-// do), so there is nothing to measure against the bridge.
+// Boats moor clear of the bridge, never through it.
+test("no boat is moored through the bridge", async () => {
+  const h = await hostWith();
+  let moored = 0;
+  for (const dir of h.discover()) {
+    expect(h.activate(dir, manifest(), occupantsModel(), new Motion(), 0.0), dir + " builds").toBe(true);
+    const pack = shown(h);
+    expect(pack.bridges.length, dir + " knows the river's bridge").toBeGreaterThan(0);
+    for (const boat of pack.boats) {
+      moored += 1;
+      for (const br of pack.bridges) {
+        const d = Math.abs(boat.position.z - br.a.y);
+        expect(d, `${dir} moors a boat ${d.toFixed(1)} m from the bridge`).toBeGreaterThan(br.width / 2.0 + 4.0);
+      }
+    }
+    // A style that names a boat moors some (the voxel style names none).
+    expect(pack.boats.length > 0, `${dir} moors the boats its style names (${pack.boats.length})`).toBe("boat" in pack.style);
+  }
+  expect(moored, "there are boats to measure against the bridge").toBeGreaterThan(0);
+});

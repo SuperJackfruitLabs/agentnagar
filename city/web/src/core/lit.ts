@@ -13,7 +13,7 @@
 // - Lamps are Godot's OmniLight3Ds. Forward+ sorts its lights into clusters
 //   and shades each pixel by the few that reach it; WebGL has no clusters,
 //   and forty lights looped over every pixel would cost the frame. So the
-//   lamps go in a grid over the ground (LampGrid), eight to a cell, read by
+//   lamps go in a grid over the ground (LampGrid), twelve to a cell, read by
 //   every lit material, with Godot's own falloff.
 // - Surfaces that differ only in colour share one material and carry their
 //   colours on their vertices (`plainMaterial`), so a building or a person
@@ -147,7 +147,7 @@ export const haze = {
 
 /** How many lamps the grid holds, and how many may reach one cell. */
 export const MAX_LAMPS = 96;
-const SLOTS = 8;
+const SLOTS = 12;
 const GRID = 64;
 
 interface Lamp {
