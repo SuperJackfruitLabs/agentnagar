@@ -7,9 +7,12 @@
 // world.
 //
 // Not carried over yet, each with the phase that brings it: the soft
-// reticle, the player's marker and first person (W3: the player); the
-// station computer's live feed on a screen (W6). Their hooks are left out
-// rather than stubbed, so nothing here pretends to do them.
+// reticle, the player's marker and first person (W3: the player). The
+// hooks for those are left out rather than stubbed, so nothing here
+// pretends to do them.
+//
+// `original` reads a material's `userData` where Godot reads a resource's
+// meta.
 
 import { Group, Vector3 } from "three";
 import type { Camera, Object3D, Texture, WebGLRenderer } from "three";
@@ -116,6 +119,8 @@ let tramLayoutShared: Dict = {};
 
 export class StylePack extends Group {
   static readonly REQUIRED = REQUIRED;
+  /** Whether the pack decodes its own pictures from their bytes (a 2D kit's sprites), where a 3D pack is given textures. */
+  readonly rawPictures: boolean = false;
   static readonly WALK_CM_S = WALK_CM_S;
   static readonly DOOR_S = DOOR_S;
   static readonly PORTAL_FADE_CM = PORTAL_FADE_CM;
@@ -1066,6 +1071,19 @@ export class StylePack extends Group {
    * been torn down, so settings made here are not undone by the one going.
    */
   onShown(): void {}
+
+  /**
+   * A shared resource's value before any pack changed it: recorded on the
+   * resource the first time a pack asks, so a pack built while another still
+   * holds the resource changed never takes that change for the original.
+   */
+  static original<T>(res: { userData: Record<string, unknown> }, key: string, current: T): T {
+    const meta = "original_" + key;
+    if (!(meta in res.userData)) {
+      res.userData[meta] = current;
+    }
+    return res.userData[meta] as T;
+  }
 
   /**
    * Drops what a dressed occupant will never show (a pack that builds

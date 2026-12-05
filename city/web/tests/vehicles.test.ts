@@ -7,9 +7,9 @@
 //
 // The pack that records what it is asked is Godot's fixture
 // (tests/fixtures/fake_pack), written out here and registered by name. The
-// "every style" tests run for the voxel pack alone, the one style this
-// client has so far; their loops over `discover()` take in the others as
-// they are registered.
+// "every style" tests run for the five 3D packs `discover()` gives; the
+// pixel-art pack is not in this client yet, and its half of each test is
+// left out with it.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -28,9 +28,10 @@ import { HIDDEN_LAYER } from "../src/core/static_batch";
 import { StyleHost } from "../src/core/style_host";
 import type { WorldDriver } from "../src/core/world_driver";
 import { KitTown, chunksOf } from "../src/styles/kit_town";
-import { Pack3D, RIDER_FAR_M } from "../src/styles/pack_3d";
+import { AnimeCelPack } from "../src/styles/anime_cel/pack";
+import { FAR_M, Pack3D, RIDER_FAR_M } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
-import { CITY, cityModule, districtManifest, driver, voxelHost } from "./suite";
+import { CITY, STYLES_3D, cityModule, districtManifest, driver, hostWith } from "./suite";
 
 const FAKE = "fake_pack";
 const EAST = "vehicle:boulevard:east:1";
@@ -317,10 +318,9 @@ test("a vehicle going never takes a node with it", async () => {
 test("the 3d styles draw their trams as wide as the tram kind", async () => {
   // The core blocks the tram kind's width (250 cm) round its track; the
   // fitted styles draw the body that wide where people walk, no wider.
-  // Godot names its five 3D styles; voxel is the one here.
-  const h = await voxelHost();
+  const h = await hostWith();
   const width = Number(StylePack.kinds().tram.width) / 100.0;
-  for (const style of ["voxel"]) {
+  for (const style of ["lowpoly_tropical", "anime_cel", "solarpunk", "neon_noir", "voxel"]) {
     expect(h.activate(style, manifest(), new SceneModel(), new Motion(), 0.0), style + " builds: " + h.lastError).toBe(true);
     const body = ((h.pack as Pack3D).town as KitTown).tram();
     const band = KitTown.bandBoxOf(body, new Vec2(0.25, 1.9));
@@ -330,7 +330,8 @@ test("the 3d styles draw their trams as wide as the tram kind", async () => {
 });
 
 test("every style spawns moves and despawns a tram with its riders", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
+  expect(h.discover(), "the 3D packs this client has").toEqual(STYLES_3D);
   for (const dir of h.discover()) {
     const model = new SceneModel();
     const motion = new Motion();
@@ -406,7 +407,7 @@ test("no pack keeps its own tram clock", () => {
 });
 
 test("every style draws the rails from the lines", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   const m = manifest();
   for (const item of m.scenery) {
     expect(item.kind, "the district has no tram-line scenery: its track is a line").not.toBe("tram-line");
@@ -449,7 +450,7 @@ test("every style draws the rails from the lines", async () => {
 // before the line: its outlying platforms are left out; top-down still
 // frames everything placed.
 test("the opening views leave the outlying platforms out", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   const m = manifest();
   const avenue = new Rect2(52, 15, 16, 11);
   for (const dir of h.discover()) {
@@ -495,12 +496,12 @@ function setViewer(c: Client, v: string): void {
 }
 
 /**
- * The client run on the district (a crowd of 20, no player) until a tram
- * is running with riders aboard, shown half way through its tick. Godot
- * starts in its anime style; voxel is the style here.
+ * The client run on the district (a crowd of 20, no player) in `style`
+ * (Godot starts in its anime style) until a tram is running with riders
+ * aboard, shown half way through its tick.
  */
-async function runningWithRiders(): Promise<Client> {
-  const h = withFake(await voxelHost());
+async function runningWithRiders(style = "anime_cel"): Promise<Client> {
+  const h = withFake(await hostWith());
   const { d } = await driver(false, 20);
   const c: Client = { d, host: h, model: new SceneModel(), motion: new Motion(), layout: JSON.parse((d.world as CityWorld).layoutJson()) };
   d.projected.length = 0;
@@ -509,7 +510,7 @@ async function runningWithRiders(): Promise<Client> {
     c.host.refreshViews(c.model);
   });
   d.project();
-  activate(c, "voxel");
+  activate(c, style);
   for (let i = 0; i < 150; i++) {
     d.advance(1.0);
     if (ridingVehicle(c) !== "") {
@@ -571,36 +572,45 @@ function expectTramsDrawn(c: Client, label: string, withRiders = true): void {
   expect(c.host.children.length, label + ": one pack shown, none left behind").toBe(1);
 }
 
-// Godot switches anime, pixel art, low-poly. With one style here the switch
-// goes voxel, the recording pack, voxel again: each is built from the model
-// as it stands mid-line.
+// Godot switches anime, pixel art, low-poly. The pixel-art pack is not here,
+// so the recording pack stands where it does: each pack is built from the
+// model as it stands mid-line. After Godot's three, the switch goes on
+// through the other 3D styles (voxel, where phase W1 ran this, among them).
 test("a style switch mid line draws each tram where it is with its riders", async () => {
   const c = await runningWithRiders();
   const id = ridingVehicle(c);
   expect(id, "a tram is running with riders aboard").not.toBe("");
-  expectTramsDrawn(c, "voxel");
+  expectTramsDrawn(c, "anime");
   const old = (c.host.pack as StylePack).vehicleNodes.get(id) as Object3D;
   activate(c, FAKE);
   expect(isAncestorOf(c.host, old), "the old style's tram is gone").toBe(false);
   expectTramsDrawn(c, "the recording pack");
-  activate(c, "voxel");
-  expectTramsDrawn(c, "voxel again");
+  activate(c, "lowpoly_tropical");
+  expectTramsDrawn(c, "low-poly");
   // And the trams keep in step with the world after it.
   for (let i = 0; i < 40; i++) {
     c.d.advance(1.0);
   }
   c.d.tickTime = 0.5;
   c.host.tickFrame(0.5, c.motion);
-  expectTramsDrawn(c, "voxel again, 40 ticks on", false);
+  expectTramsDrawn(c, "low-poly, 40 ticks on", false);
+  for (const dir of ["voxel", "solarpunk", "neon_noir", "anime_cel"]) {
+    activate(c, dir);
+    c.host.tickFrame(0.5, c.motion);
+    expectTramsDrawn(c, dir + ", switched to in turn", false);
+  }
 });
 
+// Godot: from its anime style.
 test("a viewer switch mid line rebuilds the trams and riders", async () => {
-  const c = await runningWithRiders();
-  expect(ridingVehicle(c), "a tram is running with riders aboard").not.toBe("");
-  setViewer(c, "person:asha");
-  expectTramsDrawn(c, "Asha's view");
-  setViewer(c, "public");
-  expectTramsDrawn(c, "the public view again");
+  for (const style of ["anime_cel", "voxel"]) {
+    const c = await runningWithRiders(style);
+    expect(ridingVehicle(c), style + ": a tram is running with riders aboard").not.toBe("");
+    setViewer(c, "person:asha");
+    expectTramsDrawn(c, style + ": Asha's view");
+    setViewer(c, "public");
+    expectTramsDrawn(c, style + ": the public view again");
+  }
 });
 
 // ---- Doors, riders, roofs, portals and night (Task 9) ----
@@ -624,7 +634,7 @@ function flat(v: Vector3): Vec2 {
 // Every style opens its tram's doors on the platform side over 0.4 s,
 // the two leaves of each door sliding apart, and shuts them likewise.
 test("every style opens its tram doors on the platform side over 0.4 s", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   for (const dir of h.discover()) {
     const model = new SceneModel();
     const motion = new Motion();
@@ -665,7 +675,7 @@ test("every style opens its tram doors on the platform side over 0.4 s", async (
 // Riders sit and stand inside the tram in every style: within its body,
 // on its floor (in pixel art, which is not here, within its footprint).
 test("every style draws its riders inside the tram", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   const layout = StylePack.tramLayout();
   const floorM = Number(layout.floor_cm) / 100.0;
   for (const dir of h.discover()) {
@@ -694,16 +704,18 @@ test("every style draws its riders inside the tram", async () => {
 // A rider's status icon, drawn over everything, is hidden while it rides,
 // so it never pokes through the tram's roof; it shows again once off.
 test("a riders status icon is hidden aboard", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   for (const dir of h.discover()) {
     const model = new SceneModel();
     const motion = new Motion();
     h.activate(dir, manifest(), model, motion, 0.0);
     const pack = h.pack as StylePack;
     h.applyChanges(model.apply(projection([atSquare({ doors_open: true })], [], [agent("agent:kai")])), motion);
-    // A style shows the icon, or a glyph where it has none. There is no
-    // icon sprite here yet: presence shows as the glyph.
-    const marks = (): boolean => pack.nodes.get("agent:kai")?.children.find((c) => c.name === "Glyph")?.visible === true;
+    // A style shows the icon, or a glyph where it has none.
+    const marks = (): boolean => {
+      const node = pack.nodes.get("agent:kai");
+      return node?.children.find((c) => c.name === "Icon")?.visible === true || node?.children.find((c) => c.name === "Glyph")?.visible === true;
+    };
     expect(marks(), dir + " shows a working agent's icon on the ground").toBe(true);
     h.applyChanges(model.apply(projection([atSquare({ doors_open: true })], [agent("agent:kai", { vehicle: EAST, slot: 3 })])), motion);
     expect(marks(), dir + " hides it while the agent rides").toBe(false);
@@ -717,7 +729,7 @@ test("a riders status icon is hidden aboard", async () => {
 // Trams fade over the last 10 m at each portal: gone with their middle at
 // the portal, half there 5 m in, whole 10 m in; riders fade with them.
 test("every style fades its trams over the last 10 m at each portal", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   const length = 8600;
   const cases: [string, number, number][] = [
     [EAST, 1025, 0.0],
@@ -771,7 +783,7 @@ test("the tram roof fades overhead up close and stays in the street view", async
   expect(Pack3D.roofCut(4.4, 17.0, false, false), "the street view: kept").toBe(false);
   expect(Pack3D.roofCut(4.4, 17.0, true, false), "the camera inside the tram: cut").toBe(true);
   expect(Pack3D.roofCut(-89.0, 30.0, false, true), "roofs kept on (C): kept").toBe(false);
-  const h = await voxelHost();
+  const h = await hostWith();
   for (const dir of h.discover()) {
     const model = new SceneModel();
     const motion = new Motion();
@@ -863,13 +875,16 @@ function withRidersAboard(h: StyleHost, dir: string): { pack: Pack3D; rig: Orbit
 // body takes over from RIDER_FAR_M, and with the roof on they are hidden
 // from a camera looking down on it from afar. Stepping off undoes it all.
 //
-// A person here is drawn as merged meshes (`drawnFor`), which is where a
-// shadow is cast from. No kit here has a far body (they come with the
-// styles that have them), so the far body's half of Godot's test has
-// nothing to read; the other half, a rider's shoes shed far off, is the
-// test after this one.
+// A person here is drawn as merged meshes: its near parts (`drawnFor`),
+// which is where a shadow is cast from, and, for a kit with a far body, that
+// body (`farBodyOf`); one or the other is shown, where Godot leaves both
+// nodes visible and lets their ranges choose. The anime style's ink line is
+// a hull of its own round each (`outlinesOf`), where Godot's is a next pass
+// of the body's materials. What a kit with no far body does instead, a
+// rider's shoes shed far off, is the test after this one.
 test("riders cast no shadow hold their pose and go far early in every 3d style", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
+  const farKits: string[] = [];
   for (const dir of h.discover()) {
     const started = withRidersAboard(h, dir);
     if (started === null) {
@@ -879,8 +894,15 @@ test("riders cast no shadow hold their pose and go far early in every 3d style",
     expect([pack.poses.get("r7"), pack.poses.get("r22")], dir + ": one standing, one seated").toEqual(["standing", "sitting"]);
     for (const id of ["r7", "r22"]) {
       expect(pack.drawnFor(id).length, `${dir}: ${id} is drawn`).toBeGreaterThan(0);
-      const cast = pack.drawnFor(id).filter((g) => g.castShadow);
-      expect(cast.length, `${dir}: ${id} casts no shadow aboard`).toBe(0);
+      // Everything drawn for it: its near parts and, for a kit with them,
+      // its far body, its umbrella and its ink lines.
+      const body = drawnMeshes(pack.nodes.get(id) as Object3D);
+      expect(
+        [...pack.drawnFor(id), ...pack.farBodyOf(id)].every((g) => body.includes(g)),
+        `${dir}: ${id}'s near parts and far body are among what is drawn for it`,
+      ).toBe(true);
+      const cast = body.filter((g) => g.castShadow);
+      expect(cast.length, `${dir}: ${id} casts no shadow aboard: ${cast.map((g) => partOf(g)).join(", ")}`).toBe(0);
     }
     expect(
       pack.drawnFor("walker").some((g) => g.castShadow),
@@ -899,6 +921,25 @@ test("riders cast no shadow hold their pose and go far early in every 3d style",
     expect(clips.includes(""), dir + ": each plays a clip").toBe(false);
     expect([pack.clipOf("r22"), pack.clipOf("r7")], dir + ": each in its own clip").toEqual(clips);
     expect(!pack["live"].has("r22") && !pack["live"].has("r7"), dir + ": neither looked at each frame").toBe(true);
+    // Up close each rider shows its near parts; further off than 25 m
+    // (the diagonal view), a kit's far body alone, the rest hidden.
+    const far = findChild(pack.nodes.get("r22") as Object3D, "far");
+    const nearShown = (): boolean => pack.drawnFor("r22").some((g) => g.visible);
+    const farShown = (): boolean => pack.farBodyOf("r22").some((g) => g.visible);
+    const farWhole = (): boolean => pack.farBodyOf("r22").length > 0 && pack.farBodyOf("r22").every((g) => g.visible);
+    const inked = pack instanceof AnimeCelPack ? pack : null;
+    if (far !== null) {
+      farKits.push(dir);
+      expect(pack.farBodyOf("r22").length, dir + ": the kit's far body is drawn for the rider").toBeGreaterThan(0);
+      expect(nearShown() && !farShown() && !pack.farBodyShown("r22"), dir + ": near parts up close").toBe(true);
+    } else {
+      expect(pack.farBodyOf("r22").length, dir + ": no far body is drawn for a kit without one").toBe(0);
+    }
+    if (inked !== null) {
+      const lines = inked.outlinesOf("r22");
+      expect(lines.near.length > 0 && lines.far.length > 0, dir + ": the rider has an ink line round its near parts and one round its far body").toBe(true);
+      expect(lines.near.every((g) => g.visible) && lines.far.every((g) => !g.visible), dir + ": the near parts' ink line up close").toBe(true);
+    }
     // The roof on, looking down on it from far off: hidden; through the
     // windows from the diagonal view: shown; near again: shown.
     rig.distance = 90.0;
@@ -910,6 +951,40 @@ test("riders cast no shadow hold their pose and go far early in every 3d style",
     rig.update();
     pack.animateVehicles(1.0);
     expect(pack.nodes.get("r22")?.visible, `${dir}: seen through the windows from the diagonal view, ${rig.distance.toFixed(0)} m off`).toBe(true);
+    if (far !== null) {
+      expect(farWhole() && pack.farBodyShown("r22") && !nearShown(), `${dir}: by the far body alone from ${rig.distance.toFixed(0)} m (beyond ${RIDER_FAR_M} m)`).toBe(true);
+      // Aboard, the far body is drawn from no distance at all (Godot's
+      // visibility_range_begin, 0 while it rides): its tram's distance
+      // decides, not a walker's. Read softly, so the rest is held whatever
+      // this says.
+      expect.soft(far.userData.rangeBegin, `${dir}: the far body's range begins at 0 m aboard`).toBe(0.0);
+      // And so it is drawn: looked at from nearer than a walker's far body
+      // shows (FAR_M, less its margin) but beyond RIDER_FAR_M, a frame on,
+      // it is still the far body alone.
+      const diagonal = rig.distance;
+      const seat = worldPosition(pack.nodes.get("r22") as Object3D);
+      rig.position.set(seat.x, 0, seat.z);
+      rig.distance = (RIDER_FAR_M + FAR_M) / 2.0;
+      rig.update();
+      pack.process(1.0 / 60.0);
+      const off = rig.cameraPosition().distanceTo(seat);
+      expect(off, `${dir}: the camera is nearer the rider than a walker's far body shows`).toBeLessThan(FAR_M - 2.0);
+      expect(
+        farWhole() && pack.farBodyShown("r22") && !nearShown(),
+        `${dir}: by the far body alone from ${off.toFixed(0)} m, where a walker shows its near parts (within ${FAR_M} m)`,
+      ).toBe(true);
+      rig.position.set(10, 0, 19);
+      rig.distance = diagonal;
+      rig.update();
+      pack.animateVehicles(1.0);
+      if (inked !== null) {
+        const lines = inked.outlinesOf("r22");
+        expect(
+          lines.far.every((g) => !g.visible) && lines.near.every((g) => !g.visible),
+          dir + ": the far body without its ink outline",
+        ).toBe(true);
+      }
+    }
     rig.applyPreset("topdown");
     rig.position.set(10, 0, 19);
     rig.distance = 20.0;
@@ -929,8 +1004,28 @@ test("riders cast no shadow hold their pose and go far early in every 3d style",
     ).toBe(true);
     const shoesOff = findChild(pack.nodes.get("r22") as Object3D, "shoes");
     expect(shoesOff === null || shoesOff.visible, dir + ": its shoes back on once off").toBe(true);
+    if (far !== null) {
+      expect(far.userData.rangeBegin, `${dir}: the far body from ${FAR_M} m again`).toBe(FAR_M);
+      // Near parts back, the walkers' distances deciding: from 90 m above
+      // the far body, a frame on; from 20 m the near parts.
+      pack.process(1.0 / 60.0);
+      expect(farWhole() && !nearShown(), `${dir}: a walker again, by its far body from 90 m`).toBe(true);
+      if (inked !== null) {
+        const lines = inked.outlinesOf("r22");
+        expect(lines.far.length > 0 && lines.far.every((g) => g.visible), dir + ": and the far body's own ink line back").toBe(true);
+      }
+      rig.distance = 20.0;
+      rig.update();
+      pack.process(1.0 / 60.0);
+      expect(nearShown() && !farShown() && !pack.farBodyShown("r22"), dir + ": near parts back, the walkers' distances deciding").toBe(true);
+      if (inked !== null) {
+        const lines = inked.outlinesOf("r22");
+        expect(lines.near.length > 0 && lines.near.every((g) => g.visible) && lines.far.every((g) => !g.visible), dir + ": and the near parts' own ink line back").toBe(true);
+      }
+    }
     h.applyChanges(model.apply(projection([])), motion);
   }
+  expect(farKits, "the kits with a far body").toEqual(["anime_cel", "solarpunk", "neon_noir"]);
 });
 
 // The rest of Godot's test above, kept apart: a kit with no far body sheds
@@ -938,7 +1033,8 @@ test("riders cast no shadow hold their pose and go far early in every 3d style",
 // RIDER_FAR_M. Here a rider is drawn as one or two merged meshes, which are
 // made again without those parts.
 test("riders cast no shadow hold their pose and go far early in every 3d style: a rider's shoes are shed in a far tram", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
+  const shed: string[] = [];
   for (const dir of h.discover()) {
     const started = withRidersAboard(h, dir);
     if (started === null) {
@@ -950,17 +1046,22 @@ test("riders cast no shadow hold their pose and go far early in every 3d style: 
     rig.update();
     pack.animateVehicles(1.0);
     expect(rig.distance, dir + ": the diagonal view is beyond where riders go far").toBeGreaterThan(RIDER_FAR_M);
-    expect(findChild(pack.nodes.get("r22") as Object3D, "far"), dir + ": the kit has no far body").toBeNull();
+    // A kit with a far body shows that instead (the test before this one).
+    if (findChild(pack.nodes.get("r22") as Object3D, "far") !== null) {
+      continue;
+    }
+    shed.push(dir);
     const shoes = findChild(pack.nodes.get("r22") as Object3D, "shoes");
     expect(shoes !== null && !shoes.visible, `${dir}: with no far body, its shoes shed from ${rig.distance.toFixed(0)} m`).toBe(true);
   }
+  expect(shed, "the kits with no far body").toEqual(["lowpoly_tropical", "voxel"]);
 });
 
 // At night the tram's ceiling lights glow at the style's window energy,
 // as lit windows do, and light its inside; by day they are out. Its glass
 // is see-through, so its riders show.
 test("a trams inside is lit at night as windows are", async () => {
-  const h = await voxelHost();
+  const h = await hostWith();
   for (const dir of h.discover()) {
     const model = new SceneModel();
     const motion = new Motion();

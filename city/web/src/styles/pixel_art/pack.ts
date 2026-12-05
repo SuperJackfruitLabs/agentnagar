@@ -135,6 +135,7 @@ export class Camera2D {
 }
 
 export class PixelArtPack extends StylePack {
+  override readonly rawPictures = true;
   static readonly SHIMMER_S = SHIMMER_S;
   static readonly LABEL_Z = LABEL_Z;
 

@@ -65,6 +65,10 @@ import { WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack } from "./styles/style_pack";
 import * as Surfaces from "./styles/surfaces";
+import { AnimeCelPack } from "./styles/anime_cel/pack";
+import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
+import { NeonNoirPack } from "./styles/neon_noir/pack";
+import { SolarpunkPack } from "./styles/solarpunk/pack";
 import { VoxelPack } from "./styles/voxel/pack";
 import { PixelArtPack } from "./styles/pixel_art/pack";
 
@@ -157,6 +161,8 @@ export class Main {
   menu: GameMenu | null = null;
   /** The title, while it shows. */
   title: TitleScreen | null = null;
+  /** Whether a style's files are being fetched for a switch (one switch at a time). */
+  private switching = false;
   /** The map while it is open, else null or closed. */
   map: MapScreen | null = null;
   /** The latest projection of the viewer shown, for the map's counts of people inside and for who sits at a desk. */
@@ -254,6 +260,10 @@ export class Main {
     this.host.stylesUrl = CityPaths.stylesDir();
     this.host.register("voxel", () => new VoxelPack());
     this.host.register("pixel_art", () => new PixelArtPack());
+    this.host.register("lowpoly_tropical", () => new LowpolyTropicalPack());
+    this.host.register("anime_cel", () => new AnimeCelPack());
+    this.host.register("solarpunk", () => new SolarpunkPack());
+    this.host.register("neon_noir", () => new NeonNoirPack());
 
     // Everything the page needs is asked for at once; the world loads while
     // the pack's pieces come down.
@@ -675,11 +685,28 @@ export class Main {
    * does: see StyleHost.prepare).
    */
   async switchStyle(dir: string): Promise<void> {
-    if (this.host.assetsOf(dir) === null && this.canvas !== null) {
-      await this.host.prepare(dir);
+    if (this.switching) {
+      return;
     }
-    this.loadFonts(dir);
-    this.activate(dir);
+    this.switching = true;
+    try {
+      if (this.host.assetsOf(dir) === null && this.canvas !== null) {
+        const failed = await this.host.prepare(dir);
+        if (failed.size > 0) {
+          this.hud.showError(
+            "Some of the style's files did not load:\n" +
+              [...failed]
+                .slice(0, 8)
+                .map(([path, why]) => `${path}: ${why}`)
+                .join("\n"),
+          );
+        }
+      }
+      this.loadFonts(dir);
+      this.activate(dir);
+    } finally {
+      this.switching = false;
+    }
   }
 
   // ---- The title ----

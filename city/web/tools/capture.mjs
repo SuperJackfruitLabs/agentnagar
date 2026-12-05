@@ -18,6 +18,8 @@
 //                         own driver), so a capture is of one tick
 //     --eval=JS           run this in the page after it settles; its value is
 //                         printed as `evaluated`
+//     --before=FILE       save a screenshot (PNG) before --eval is run, so one
+//                         run holds a picture either side of what it does
 //     --hold              pause the world the moment the district is first
 //                         drawn, so a capture with ticks=N is of tick N
 //     --godot             the page is the Godot client's web package, not
@@ -184,6 +186,13 @@ while (wantTick >= 0 && Date.now() < deadline) {
   await sleep(100);
 }
 await sleep(Number(opt("settle", "1500")));
+const before = opt("before", "");
+if (before !== "") {
+  const s = await send("Page.captureScreenshot", { format: "png" });
+  if (s.result?.data) {
+    writeFileSync(String(before), Buffer.from(s.result.data, "base64"));
+  }
+}
 const js = opt("eval", "");
 let evaluated;
 if (js !== "") {

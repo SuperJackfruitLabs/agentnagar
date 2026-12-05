@@ -1,15 +1,20 @@
-// Loads a style pack's files for the web client: its kit pieces (GLB), read
-// from where the Godot client keeps them. This file follows no GDScript
-// file: it stands in for Godot's ResourceLoader and scene importer.
+// Loads a style pack's files for the web client: its kit pieces (GLB) and
+// its pictures (PNG: a face atlas, the presence icons), read from where the
+// Godot client keeps them. This file follows no GDScript file: it stands in
+// for Godot's ResourceLoader and scene importer.
 //
 // Godot loads a scene when a pack first asks for it; a page cannot wait
 // inside a function, so a pack's pieces are all fetched and parsed before
 // it is built (`preload`), and `scene` then gives a copy at once, as
 // `load(path).instantiate()` does. Copies share their meshes and materials,
 // as Godot's instances do, and each file's materials are its own.
+//
+// Where pictures cannot be decoded (the unit tests, which run without a
+// page), a picture is a texture with nothing in it: the packs still give it
+// to the materials that draw with it, and nothing is drawn.
 
 import type { AnimationClip, Material, Object3D } from "three";
-import { Group, MeshStandardMaterial } from "three";
+import { Group, MeshStandardMaterial, SRGBColorSpace, Texture } from "three";
 import { lit } from "./lit";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
@@ -23,9 +28,24 @@ interface Loaded {
   skinned: boolean;
 }
 
+/** Whether this is a page that can decode a picture. */
+function decodes(): boolean {
+  return typeof createImageBitmap === "function";
+}
+
+/** A kit's picture where none can be decoded: a texture with nothing in it, turned as the loader turns its own. */
+function emptyPicture(): Texture {
+  const texture = new Texture();
+  texture.flipY = false;
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
 export class Assets {
   private readonly loaded = new Map<string, Loaded>();
-  /** Files that are not models, as read (see bytes). */
+  /** Pictures decoded for a pack that draws with textures (see texture). */
+  private readonly pictures = new Map<string, Texture>();
+  /** Files that are not models, kept as read for a pack that decodes its own (see bytes). */
   private readonly raw = new Map<string, Uint8Array>();
   /** Paths asked for that could not be read or parsed, with why. */
   readonly failed = new Map<string, string>();
@@ -45,9 +65,17 @@ export class Assets {
     });
   }
 
-  /** Fetches and parses every path of `paths` not loaded yet, together. */
-  async preload(paths: Iterable<string>): Promise<void> {
+  /**
+   * Fetches and parses every path of `paths` not loaded yet, together. A
+   * file that is not a model is decoded as a picture, or with `keepRaw`
+   * kept as its bytes for a pack that decodes its own (a 2D pack's kit).
+   */
+  async preload(paths: Iterable<string>, keepRaw = false): Promise<void> {
     const loader = new GLTFLoader();
+    if (!decodes()) {
+      // The loader is told each of a file's pictures itself, and never asks the page for one.
+      loader.register(() => ({ name: "CITY_empty_pictures", loadTexture: (): Promise<Texture> => Promise.resolve(emptyPicture()) }));
+    }
     const wanted = [...new Set(paths)].filter((p) => !this.has(p) && !this.failed.has(p));
     await Promise.all(
       wanted.map(async (path) => {
@@ -55,9 +83,11 @@ export class Assets {
           const bytes = await this.read(path);
           this.sizes.set(path, bytes.byteLength);
           if (!path.endsWith(".glb")) {
-            // Any other file (a 2D pack's pictures) is kept as it was read,
-            // for its pack to decode (see bytes).
-            this.raw.set(path, new Uint8Array(bytes));
+            if (keepRaw) {
+              this.raw.set(path, new Uint8Array(bytes));
+            } else {
+              this.pictures.set(path, await picture(bytes));
+            }
             return;
           }
           const gltf = await loader.parseAsync(bytes, "");
@@ -96,12 +126,21 @@ export class Assets {
   }
 
   has(path: string): boolean {
-    return this.loaded.has(path) || this.raw.has(path);
+    return this.loaded.has(path) || this.pictures.has(path) || this.raw.has(path);
   }
 
-  /** The bytes of a file that is not a model, as read; null when it was not. */
+  /** The bytes of a file that is not a model, as read; null when it was not, or was decoded as a picture. */
   bytes(path: string): Uint8Array | null {
     return this.raw.get(path) ?? null;
+  }
+
+  /**
+   * The picture at `path` (a PNG) as a texture, its first row at the top as
+   * a kit's own textures have theirs; null when it was not loaded, or was
+   * kept as bytes.
+   */
+  texture(path: string): Texture | null {
+    return this.pictures.get(path) ?? null;
   }
 
   /** A new copy of the scene at `path`, or null when it was not loaded. */
@@ -124,4 +163,16 @@ export class Assets {
   prototype(path: string): Object3D | null {
     return this.loaded.get(path)?.scene ?? null;
   }
+}
+
+/** A PNG's bytes as a texture in the kit's own orientation and colours (sRGB). */
+async function picture(bytes: ArrayBuffer): Promise<Texture> {
+  const texture = new Texture();
+  texture.flipY = false;
+  texture.colorSpace = SRGBColorSpace;
+  if (decodes()) {
+    texture.image = await createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    texture.needsUpdate = true;
+  }
+  return texture;
 }
