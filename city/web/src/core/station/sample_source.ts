@@ -44,7 +44,6 @@ export const ROOT = "sample_station/";
 
 /** The recording's own files, each read whole (the workspace's are under `files/`). */
 export const RECORDING_FILES: readonly string[] = [
-  "README.md",
   "station.json",
   "health.json",
   "files.json",

@@ -10,6 +10,8 @@ import { ChatTranscript, Taken } from "../src/core/station/apps/chat/chat_transc
 import { StationLinks } from "../src/core/station/apps/work/station_links";
 import type { LinkStorage } from "../src/core/station/apps/work/station_links";
 import { WorkBoardState } from "../src/core/station/apps/work/work_board_state";
+import { ManualClock, RECORDING_FILES, ROOT, SampleSource, loadSampleFiles } from "../src/core/station/sample_source";
+import { sampleFiles } from "./suite";
 
 /** A page's storage, in memory. */
 function memoryStorage(): LinkStorage & { items: Map<string, string> } {
@@ -133,5 +135,30 @@ describe("work board state", () => {
       handoff: { summary: "Done." },
     });
     expect(text).toBe("09:02  run  cargo test again  (exit 101)\nlate  prompt  go\nHandoff: Done.");
+  });
+});
+
+describe("loading the sample", () => {
+  test("fetches the recording and every listed workspace file, and nothing else", async () => {
+    const asked: string[] = [];
+    const disk = sampleFiles();
+    const files = await loadSampleFiles(async (path) => {
+      asked.push(path);
+      return disk.read(path);
+    });
+    expect(asked.slice(0, RECORDING_FILES.length).sort()).toEqual(RECORDING_FILES.map((n) => ROOT + n).sort());
+    const workspace = asked.slice(RECORDING_FILES.length);
+    expect(workspace.includes(ROOT + "files/src/lib.rs") && workspace.includes(ROOT + "files/tests/fixtures/latin1.txt")).toBe(true);
+    expect(workspace.every((p) => p.startsWith(ROOT + "files/")), "only the recorded workspace").toBe(true);
+    expect(files.read(ROOT + "files/src/lib.rs")).toEqual(disk.read(ROOT + "files/src/lib.rs"));
+    expect(files.read(ROOT + "README.md"), "what was not fetched is not there").toBe(null);
+
+    const source = new SampleSource(files, new ManualClock());
+    const got: Dict[] = [];
+    source.result.connect((_id, ok, body) => got.push({ ok, body }));
+    source.file("stn_sample", "src/lib.rs", 0);
+    (source.clock as ManualClock).frame();
+    expect(got[0]?.ok).toBe(true);
+    expect((got[0]?.body.text as string).includes("split_whitespace"), "a source made from what was fetched reads it").toBe(true);
   });
 });
