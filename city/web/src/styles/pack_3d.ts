@@ -15,8 +15,8 @@
 // pass; what stands still drawn as a few merged meshes (core/static_batch.ts)
 // and a person as one or two (core/merge.ts).
 //
-// Not carried over yet, each with the phase that brings it: the displays'
-// surfaces and the map's picture (W5); first person, the walls its eye
+// Not carried over yet, each with the phase that brings it: first person,
+// the walls its eye
 // keeps clear of and the player's marker (W3); the station computer's live
 // feed and the view settled behind a chair (W6); clouds, boats, umbrellas,
 // wet ground and lamp streaks, which the voxel style has none of (W2, with
@@ -40,7 +40,9 @@ import {
   Matrix4,
   Mesh,
   MeshStandardMaterial,
+  OrthographicCamera,
   PlaneGeometry,
+  Vector2,
   Vector3,
   Vector4,
 } from "three";
@@ -81,8 +83,12 @@ import { bake, batchOf, unbatched } from "../core/static_batch";
 import { TextSprite } from "../core/text_sprite";
 import { basisOf, rotY, scaled, xform } from "../core/xf";
 import { KitTown, chunksOf } from "./kit_town";
+import { Label3D } from "./surfaces";
+import * as Surfaces from "./surfaces";
+import { UiTheme } from "../core/ui/ui_theme";
 import { packFiles } from "./pack_files";
-import { DOOR_S, STICK_DRAG_PX_PER_S, StylePack } from "./style_pack";
+import { DOOR_S, MAP_LETTERBOX, STICK_DRAG_PX_PER_S, StylePack, callDeferred, plainPicture } from "./style_pack";
+import type { MapPicture } from "./style_pack";
 
 export const WALL_HEIGHT = 2.4;
 export const LOW_WALL = 0.45;
@@ -166,6 +172,23 @@ export const SCREEN_LIFT_M = 0.003;
 export const SCREEN_GLOW_ENERGY = 0.6;
 /** How many streaks fall at full rain. */
 export const RAIN_STREAKS = 6000;
+/**
+ * A surface's text, in metres a pixel of its font: 32 px lines are 6.4 cm
+ * tall, for someone standing at the display to read. Text too tall for its
+ * face is shrunk, down to 20 px (4 cm lines, still read from its stand
+ * anchor), then loses its last headlines.
+ */
+export const SURFACE_PIXEL_M = 0.002;
+export const SURFACE_FONT_PX = 32;
+export const SURFACE_MIN_FONT_PX = 20;
+/** Far away, the chip is drawn twice as large. */
+export const SURFACE_FAR_SCALE = 2;
+/** How far the text stands out from the display anchor, so it is drawn in front of the board rather than inside it. */
+export const SURFACE_LIFT_M = 0.03;
+/** How high over the ground the map's camera stands, in metres: above every roof, looking straight down. */
+export const MAP_EYE_M = 200.0;
+/** How far past the ground the map's camera sees, so the river below the ground is drawn too. */
+export const MAP_SHADOW_BELOW_M = 40.0;
 /**
  * The parts of a rider a kit with no far body drops in a far tram: seen
  * through the tram's glass from further off than RIDER_FAR_M they are a
@@ -788,6 +811,142 @@ export class Pack3D extends StylePack {
     } else {
       sway.citySwayTintShare.value = 0;
     }
+  }
+
+  // ---- Displays' surfaces ----
+
+  /**
+   * Draws a display's text as a Label3D on its display anchor: at the top
+   * of the surface, facing the way the surface faces (the anchor's facing,
+   * its outward normal), wrapped to its width, in the style's
+   * `surfaces.near` colour over the overlay's body face. Where the style's
+   * piece carries a `display` node (the middle of its drawn face, its -Z
+   * the face's outward normal, its scale the face's size), the text mounts
+   * there instead, so it lies on the face the style draws, wherever the
+   * piece was fitted, within that face and the anchor's size both. The
+   * text's top is 5% of the face below its top edge, and showSurface keeps
+   * the text within the 90% below that (`textHeight`, metres).
+   */
+  override makeSurface(surface: Dict): Object3D | null {
+    const near = this.resolve("surfaces", "near");
+    const label = new Label3D();
+    label.name = "Surface_" + String(surface.id).replaceAll(":", "_");
+    label.userData.placementId = surface.id;
+    if (this.surfaceFont === null) {
+      const ui = UiTheme.fromStyle(this.style);
+      this.surfaceFont = { family: ui.bodyFont, weight: ui.bodyWeight };
+    }
+    label.font = this.surfaceFont.family;
+    label.fontWeight = this.surfaceFont.weight;
+    label.modulate = String(near.colour ?? "#FFFFFF");
+    label.outlineModulate = "rgba(0, 0, 0, 0.8)";
+    label.outlineSize = 8;
+    label.pixelSize = SURFACE_PIXEL_M;
+    const size: Dict = surface.size;
+    let width = Number(size.w) / 100.0;
+    let height = Number(size.d) / 100.0;
+    let facing = degToRad(Number(surface.facing));
+    const at = (surface.pos as Vec2).div(100.0);
+    let middle = new Vector3(at.x, Number(surface.height) / 100.0 + height / 2.0, at.y);
+    const drawn = this.displayFace(String(surface.id));
+    if (drawn !== null) {
+      const bx = new Vector3();
+      const by = new Vector3();
+      const bz = new Vector3();
+      drawn.extractBasis(bx, by, bz);
+      const out = bz.clone().negate();
+      facing = Math.atan2(out.x, -out.z);
+      middle = new Vector3().setFromMatrixPosition(drawn);
+      width = Math.min(width, bx.length());
+      height = Math.min(height, by.length());
+    }
+    label.width = (width * 0.9) / SURFACE_PIXEL_M;
+    label.userData.textHeight = height * 0.9;
+    const mount = middle.clone().addScaledVector(new Vector3(0, 1, 0), height * 0.45);
+    const normal = new Vector3(Math.sin(facing), 0.0, -Math.cos(facing));
+    label.position.copy(mount.addScaledVector(normal, SURFACE_LIFT_M));
+    // A Label3D reads from its +Z side: turned to face the normal.
+    label.rotation.y = Math.PI - facing;
+    (this.world as Group).add(label);
+    this.surfaceFontsWatched();
+    return label;
+  }
+
+  /** Where placement `id`'s piece draws its display's face (its `display` node), in world space; null when it draws none. */
+  displayFace(id: string): Matrix4 | null {
+    const node = this.placementNodes.get(id);
+    if (node === undefined || node instanceof InstancedMesh) {
+      return null;
+    }
+    const face = findChild(node, "display");
+    if (face === null) {
+      return null;
+    }
+    return toWorld(face);
+  }
+
+  /** The display's face, read once for all of its surfaces: the style's body face, as CSS. */
+  private surfaceFont: { family: string; weight: number } | null = null;
+  /** Whether the page's fonts are watched for the body face coming in. */
+  private fontsWatched = false;
+
+  /**
+   * The face loads after the pack may have drawn and fitted its surfaces
+   * in a stand-in: once a face comes in, each surface is fitted and drawn
+   * again. (Godot has its fonts at once.)
+   */
+  private surfaceFontsWatched(): void {
+    if (this.fontsWatched || typeof document === "undefined" || document.fonts === undefined) {
+      return;
+    }
+    this.fontsWatched = true;
+    document.fonts.addEventListener("loadingdone", () => {
+      for (const [id, s] of this.surfaces) {
+        if (s.level !== "" && s.node instanceof Label3D) {
+          this.showSurface(id, String(s.level), true);
+        }
+      }
+    });
+  }
+
+  /**
+   * Shows surface `id`'s text at `level`, as large as it is drawn at that
+   * level when it fits its face (makeSurface's `textHeight`), else shrunk to
+   * fit, down to SURFACE_MIN_FONT_PX; text still too tall drops its last
+   * headlines, one at a time. "Sample" and the title stay.
+   */
+  override showSurface(id: string, level: string, again = false): void {
+    const label = this.surfaces.get(id)?.node;
+    if (!(label instanceof Label3D)) {
+      return;
+    }
+    const near = this.resolve("surfaces", "near");
+    const scale = Math.max(1, Math.trunc(Number(near.font_scale ?? 1)));
+    const largest = SURFACE_FONT_PX * scale * (level === Surfaces.FAR ? SURFACE_FAR_SCALE : 1);
+    const least = SURFACE_MIN_FONT_PX * scale;
+    const room = Number(label.userData.textHeight ?? Infinity) / SURFACE_PIXEL_M;
+    let lines = Math.trunc(Number(near.max_lines ?? 3));
+    for (;;) {
+      const text = this.surfaceText(id, lines);
+      let fontSize = largest;
+      while (fontSize > least && Pack3D.textSize(label, text, fontSize).y > room) {
+        fontSize -= 1;
+      }
+      if (lines <= 0 || Pack3D.textSize(label, text, fontSize).y <= room) {
+        label.fontSize = fontSize;
+        if (again) {
+          label.forget();
+        }
+        label.text = text;
+        return;
+      }
+      lines -= 1;
+    }
+  }
+
+  /** The size, in `label`'s pixels, of `text` at `fontSize` as the label wraps it. */
+  static textSize(label: Label3D, text: string, fontSize: number): Vec2 {
+    return label.textSize(text, fontSize);
   }
 
   /**
@@ -2218,6 +2377,254 @@ export class Pack3D extends StylePack {
     box.w = reach;
   }
 
+  // ---- The map's base picture ----
+
+  /**
+   * Draws the district from straight above (see StylePack.requestMap): the
+   * page's renderer draws this pack's world once more, in the frame after
+   * the ask, through an orthographic camera over `extentM`, at `sizePx`,
+   * and the picture is copied off. For that one drawing the people, the
+   * rain and the cut-aways go, the roofs are on, and the light is the
+   * style's map time without rain, at its map exposure, with no haze and
+   * the sun's shadow over the whole district; straight after, the world is
+   * put back as it was. A request made while one waits replaces it; one
+   * answer comes. Godot draws it in a SubViewport sharing the world; a page
+   * has one canvas, which the map covers while it is open (the main view
+   * draws nothing then: see MapScreen.hold3d), so the picture is drawn on
+   * it and the canvas is given back its size.
+   */
+  override requestMap(extentM: Rect2, sizePx: Vec2): void {
+    if (this.world === null || this.parent === null) {
+      return;
+    }
+    const w = Math.max(Math.round(sizePx.x), 1);
+    const h = Math.max(Math.round(sizePx.y), 1);
+    const cam = new OrthographicCamera(-(extentM.h * (w / h)) / 2, (extentM.h * (w / h)) / 2, extentM.h / 2, -extentM.h / 2, 0.05, MAP_EYE_M + MAP_SHADOW_BELOW_M);
+    cam.name = "MapCamera";
+    cam.position.set(extentM.center().x, MAP_EYE_M, extentM.center().y);
+    // Straight down, with -Z (north) at the top of the picture.
+    cam.rotation.set(-Math.PI / 2, 0, 0);
+    cam.updateMatrixWorld(true);
+    this.mapView = { camera: cam, extent: extentM.clone() };
+    if (this.mapAsked === null) {
+      if (typeof requestAnimationFrame === "function") {
+        this.mapFrame = requestAnimationFrame(() => this.drawMap());
+      } else {
+        callDeferred(() => this.drawMap());
+      }
+    }
+    this.mapAsked = new Vec2(w, h);
+  }
+
+  /** Called with the world set up for the map, just before it is drawn (Godot's frame_pre_draw, for the tests). */
+  onMapDrawing: (() => void) | null = null;
+  /** The size of the map picture asked for and not yet drawn, or null. */
+  mapAsked: Vec2 | null = null;
+  /** The render's camera and extent while one waits. */
+  mapView: { camera: OrthographicCamera; extent: Rect2 } | null = null;
+  private mapFrame = 0;
+  /** What the render changed, as it was, to put back straight after (see hideForMap). */
+  private mapSaved: Dict | null = null;
+
+  /** Whether a waiting render can still be drawn: the pack is shown and staying, with its world. */
+  private mapLive(): boolean {
+    return this.mapAsked !== null && this.parent !== null && this.world !== null && this.mapView !== null;
+  }
+
+  /** Lets go of a waiting render without drawing it or answering. */
+  private dropMap(): void {
+    if (this.mapFrame !== 0 && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.mapFrame);
+    }
+    this.mapFrame = 0;
+    this.mapAsked = null;
+    this.mapView = null;
+    this.mapSaved = null;
+  }
+
+  /** The frame after the ask: the world set up for the map, drawn, copied, put back, and the answer given. */
+  private drawMap(): void {
+    this.mapFrame = 0;
+    if (!this.mapLive()) {
+      this.dropMap();
+      return;
+    }
+    this.hideForMap();
+    this.onMapDrawing?.();
+    this.takeMap();
+  }
+
+  /** Records what the render changes and sets the world up for the map. */
+  hideForMap(): void {
+    const shown = new Map<Object3D, boolean>();
+    const toHide: Object3D[] = [...this.nodes.values()];
+    if (this.rainNode !== null) {
+      toHide.push(this.rainNode);
+    }
+    for (const n of toHide) {
+      shown.set(n, n.visible);
+    }
+    const roofs: Dict[] = [];
+    for (const [id, shell] of this.shells) {
+      if (!(this.openIds.has(id) || shell.alpha !== shell.alphaTo || shell.alpha < 1)) {
+        continue;
+      }
+      roofs.push({
+        shell,
+        shown: shell.roof.visible,
+        alpha: shell.alpha,
+        sides: Object.values(shell.sides).map((side) => [side.full, side.full.visible, side.low, side.low.visible]),
+      });
+    }
+    const sun = this.sun;
+    this.mapSaved = {
+      shown,
+      roofs,
+      minutes: this.minutes,
+      rain: this.rain,
+      skyRain: this.skyRain,
+      sun: sun === null ? null : { pitch: this.sunPitch, yaw: this.sunYaw, colour: sun.color.clone(), intensity: sun.intensity, cast: sun.castShadow, shadowsOn: this.shadowsOn, position: sun.position.clone(), target: sun.target.position.clone(), shadow: [sun.shadow.camera.left, sun.shadow.camera.right, sun.shadow.camera.top, sun.shadow.camera.bottom, sun.shadow.camera.near, sun.shadow.camera.far] },
+      sky: this.sky === null ? null : { direction: this.sky.sunDirection.clone(), colour: this.sky.sunColour.clone() },
+      fog: haze.cityFogRange.value.clone(),
+      exposure: this.renderer?.toneMappingExposure ?? this.exposure,
+    };
+    // The light first: the rain it would be dimmed by goes, then the time.
+    this.setRain(0.0);
+    this.setTimeOfDay(this.mapMinutes());
+    for (const n of toHide) {
+      n.visible = false;
+    }
+    for (const r of roofs) {
+      const shell = r.shell as Shell;
+      shell.roof.visible = true;
+      shell.alpha = 1;
+      this.drawRoof(shell);
+      for (const side of r.sides as [Object3D, boolean, Object3D, boolean][]) {
+        side[0].visible = true;
+        side[2].visible = false;
+      }
+    }
+    // The camera is far above: the haze that sets the far city back would
+    // veil it all, and the sun's shadows reach over the whole district.
+    haze.cityFogRange.value.z = 0;
+    if (this.renderer !== null) {
+      this.renderer.toneMappingExposure = this.exposure * this.mapExposure();
+    }
+    if (sun !== null && this.mapView !== null) {
+      sun.castShadow = true;
+      const extent = this.mapView.extent;
+      const reach = Math.max(extent.w, extent.h) / 2 + 10;
+      const dir = this.sunDirection();
+      const focus = new Vector3(extent.center().x, 0, extent.center().y);
+      sun.target.position.copy(focus);
+      sun.position.copy(focus).addScaledVector(dir, -(reach + MAP_EYE_M));
+      const c = sun.shadow.camera;
+      c.left = -reach;
+      c.right = reach;
+      c.top = reach;
+      c.bottom = -reach;
+      c.near = 1;
+      c.far = reach * 2 + MAP_EYE_M + MAP_SHADOW_BELOW_M;
+      c.updateProjectionMatrix();
+      sun.updateMatrixWorld();
+      sun.target.updateMatrixWorld();
+    }
+  }
+
+  /** Draws the picture, copies it, puts the world back as it was, and answers. */
+  takeMap(): void {
+    if (!this.mapLive() || this.mapSaved === null) {
+      this.dropMap();
+      return;
+    }
+    const size = this.mapAsked as Vec2;
+    const view = this.mapView as { camera: OrthographicCamera; extent: Rect2 };
+    // Without a renderer nothing is drawn (the unit tests), and a canvas
+    // may give back no picture: the answer is then a plain stand-in of the
+    // size, which the host does not keep, so the next opening asks again.
+    let picture: MapPicture | null = null;
+    const renderer = this.renderer;
+    if (renderer !== null && typeof document !== "undefined") {
+      let root: Object3D = this;
+      while (root.parent !== null) {
+        root = root.parent;
+      }
+      const was = new Vector2();
+      renderer.getSize(was);
+      const ratio = renderer.getPixelRatio();
+      renderer.setPixelRatio(1);
+      renderer.setSize(size.x, size.y, false);
+      renderer.render(root, view.camera);
+      const canvas = document.createElement("canvas");
+      canvas.width = size.x;
+      canvas.height = size.y;
+      const g = canvas.getContext("2d");
+      if (g !== null) {
+        g.drawImage(renderer.domElement, 0, 0, size.x, size.y, 0, 0, size.x, size.y);
+        picture = { canvas, width: size.x, height: size.y, colour: "", standIn: false };
+      }
+      renderer.setPixelRatio(ratio);
+      renderer.setSize(was.x, was.y, false);
+    }
+    if (picture === null) {
+      picture = StylePack.standIn(plainPicture(size.x, size.y, String(this.style.map?.letterbox ?? MAP_LETTERBOX)));
+    }
+    this.restoreAfterMap();
+    this.dropMap();
+    this.mapReady.emit(picture);
+  }
+
+  /** Puts back everything hideForMap changed, as it was saved. */
+  restoreAfterMap(): void {
+    const saved = this.mapSaved;
+    if (saved === null) {
+      return;
+    }
+    this.setRain(saved.rain);
+    this.skyRain = saved.skyRain;
+    if (saved.minutes >= 0) {
+      this.setTimeOfDay(saved.minutes);
+    }
+    const sun = this.sun;
+    if (sun !== null && saved.sun !== null) {
+      this.sunPitch = saved.sun.pitch;
+      this.sunYaw = saved.sun.yaw;
+      sun.color.copy(saved.sun.colour);
+      sun.intensity = saved.sun.intensity;
+      sun.castShadow = saved.sun.cast;
+      this.shadowsOn = saved.sun.shadowsOn;
+      sun.position.copy(saved.sun.position);
+      sun.target.position.copy(saved.sun.target);
+      const c = sun.shadow.camera;
+      [c.left, c.right, c.top, c.bottom, c.near, c.far] = saved.sun.shadow;
+      c.updateProjectionMatrix();
+      sun.updateMatrixWorld();
+      sun.target.updateMatrixWorld();
+    }
+    if (this.sky !== null && saved.sky !== null) {
+      this.sky.sunDirection.copy(saved.sky.direction);
+      this.sky.sunColour.copy(saved.sky.colour);
+    }
+    haze.cityFogRange.value.copy(saved.fog);
+    if (this.renderer !== null) {
+      this.renderer.toneMappingExposure = saved.exposure;
+    }
+    for (const r of saved.roofs as Dict[]) {
+      const shell = r.shell as Shell;
+      shell.roof.visible = r.shown;
+      shell.alpha = r.alpha;
+      this.drawRoof(shell);
+      for (const side of r.sides as [Object3D, boolean, Object3D, boolean][]) {
+        side[0].visible = side[1];
+        side[2].visible = side[3];
+      }
+    }
+    for (const [n, on] of saved.shown as Map<Object3D, boolean>) {
+      n.visible = on;
+    }
+    this.mapSaved = null;
+  }
+
   override teardown(): void {
     // What the pack made for drawing is let go with it: the merged meshes
     // of what stood still, and the instanced copies' own buffers. The kit's
@@ -2229,6 +2636,7 @@ export class Pack3D extends StylePack {
         (node as Mesh).geometry.dispose();
       }
     });
+    this.dropMap();
     this.lampGrid?.dispose();
     super.teardown();
     this.screenFaces.clear();

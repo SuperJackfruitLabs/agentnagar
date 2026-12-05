@@ -8,12 +8,11 @@
 //
 // Not carried over yet, each with the phase that brings it: the soft
 // reticle, the player's marker and first person (W3: the player); the
-// station computer's live feed on a screen (W6); the displays' surfaces and
-// the map's base picture (W5). Their hooks are left out rather than stubbed,
-// so nothing here pretends to do them.
+// station computer's live feed on a screen (W6). Their hooks are left out
+// rather than stubbed, so nothing here pretends to do them.
 
 import { Group, Vector3 } from "three";
-import type { Camera, Object3D } from "three";
+import type { Camera, Object3D, WebGLRenderer } from "three";
 import type { Assets } from "../core/assets";
 import { kinds as catalogueKinds } from "../core/catalogue";
 import * as CityGeometry from "../core/city_geometry";
@@ -25,6 +24,8 @@ import { NavQuery } from "../core/nav_query";
 import { free } from "../core/nodes";
 import type { TextSprite } from "../core/text_sprite";
 import type { SpriteSoftSet } from "../core/soft_contacts";
+import { Signal } from "../core/ui/screen";
+import * as Surfaces from "./surfaces";
 
 /**
  * Every semantic key the district can emit but the catalogue's kinds (see
@@ -46,6 +47,45 @@ export const REQUIRED: Readonly<Record<string, readonly string[]>> = {
 
 /** How far a right stick held over drags the view, in pixels a second. */
 export const STICK_DRAG_PX_PER_S = 400;
+/** The colour round the district on the map, and the plain picture a style without its own draws. */
+export const MAP_LETTERBOX = "#F4F1EA";
+/** Within this many metres of someone a display is the one in focus (Interact.OVERHEAD_REACH_M). */
+export const OVERHEAD_REACH_M = 1.5;
+
+/**
+ * The map's base picture (Godot's Texture2D): the district from straight
+ * above on a canvas, or, without a page, its size and colour alone; a
+ * stand-in is never kept (see StylePack.standIn).
+ */
+export interface MapPicture {
+  canvas: HTMLCanvasElement | null;
+  width: number;
+  height: number;
+  /** The colour a plain picture is filled with; "" for a drawn one. */
+  colour: string;
+  standIn: boolean;
+}
+
+/** A picture `width` by `height` of `colour` all over. */
+export function plainPicture(width: number, height: number, colour: string): MapPicture {
+  let canvas: HTMLCanvasElement | null = null;
+  if (typeof document !== "undefined") {
+    canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const g = canvas.getContext?.("2d") ?? null;
+    if (g !== null) {
+      g.fillStyle = colour;
+      g.fillRect(0, 0, width, height);
+    }
+  }
+  return { canvas, width, height, colour, standIn: false };
+}
+
+/** Godot's `call_deferred`: `fn` runs once the work under way is done. */
+export function callDeferred(fn: () => void): void {
+  queueMicrotask(fn);
+}
 /** What someone using a thing is doing, on their name tag, by capability. */
 export const USING_WORDS: Readonly<Record<string, string>> = { sit: "sitting", read: "reading", use: "at a workstation" };
 /**
@@ -625,6 +665,65 @@ export class StylePack extends Group {
     return screenDir.normalized();
   }
 
+  // ---- The map's base picture ----
+
+  /** A request's answer: the district from straight above, its picture the pack's to keep. */
+  readonly mapReady = new Signal<[MapPicture]>();
+  /** The renderer the page draws with, for a pack that draws its map picture (given by the host as it asks); null without a page. */
+  renderer: WebGLRenderer | null = null;
+
+  /** The size of the plain picture asked for and not yet given, or null. */
+  private plainMapAsked: Vec2 | null = null;
+
+  /**
+   * Draws the district from straight above, north up, over `extentM`
+   * (metres, x east and y south) at `sizePx` pixels, and emits `mapReady`
+   * with it. Requests made before the answer share one answer, drawn as the
+   * latest asks. By default the picture is plain: the style's
+   * `map.letterbox` colour all over, a moment later, as a drawn one would
+   * come.
+   */
+  requestMap(_extentM: Rect2, sizePx: Vec2): void {
+    if (this.plainMapAsked === null) {
+      callDeferred(() => this.answerPlainMap());
+    }
+    this.plainMapAsked = sizePx;
+  }
+
+  private answerPlainMap(): void {
+    const sizePx = this.plainMapAsked ?? new Vec2(1, 1);
+    this.plainMapAsked = null;
+    this.mapReady.emit(plainPicture(Math.max(sizePx.x, 1), Math.max(sizePx.y, 1), String(this.style.map?.letterbox ?? MAP_LETTERBOX)));
+  }
+
+  /** The time of day the map is drawn at: the style's `map.minutes`, else noon. */
+  mapMinutes(): number {
+    return Math.trunc(Number(this.style.map?.minutes ?? 720));
+  }
+
+  /**
+   * How much brighter the map is drawn than the world is shown: the style's
+   * `map.exposure`, else 1. A 3D pack scales its tone mapping's exposure by
+   * it for the one frame the picture is drawn.
+   */
+  mapExposure(): number {
+    return Number(this.style.map?.exposure ?? 1.0);
+  }
+
+  /**
+   * Marks `picture` as a stand-in: one given when nothing could be drawn
+   * (no renderer, or it gave back no picture), which the host does not
+   * keep, so the next opening asks again.
+   */
+  static standIn(picture: MapPicture): MapPicture {
+    picture.standIn = true;
+    return picture;
+  }
+
+  static isStandIn(picture: MapPicture | null): boolean {
+    return picture !== null && picture.standIn;
+  }
+
   // ---- The local player ----
 
   /**
@@ -796,6 +895,98 @@ export class StylePack extends Group {
   pick(_screenPos: Vec2): string {
     return "";
   }
+
+  // ---- Displays' surfaces ----
+
+  /**
+   * The displays' surfaces by placement ID (see Surfaces.ofLayout), each
+   * with its `panel` ({} when unbound), the `level` it shows and the `node`
+   * the pack drew it with (null for a pack that draws none).
+   */
+  surfaces = new Map<string, Dict>();
+
+  /**
+   * Draws each display's surface (`list`, see Surfaces.ofLayout, with
+   * panels): packs implement makeSurface and showSurface. Each starts at no
+   * level; updateSurfaces sets it.
+   */
+  setSurfaces(list: readonly Dict[]): void {
+    for (const s of list) {
+      const entry: Dict = { ...s };
+      entry.level = "";
+      entry.node = null;
+      this.surfaces.set(entry.id, entry);
+      entry.node = this.makeSurface(entry);
+    }
+  }
+
+  /**
+   * The display in focus: the one the player targets (updateSurfaces'
+   * `targetId`), else the nearest within Interact.OVERHEAD_REACH_M of
+   * someone; "" for none. A pack with little room for text (pixel art)
+   * draws more for it than for the rest.
+   */
+  surfaceFocus = "";
+
+  /**
+   * Sets each surface's level of detail for someone at `focusCm` (ground
+   * cm; null for no one, when every surface is far), with the overlay open
+   * on `openId` ("" for none) and the player targeting `targetId` (""
+   * for nothing, or something not a display), and the display in focus
+   * (surfaceFocus). A surface is drawn again only when its level or the
+   * focus changes, so this is cheap to call every frame.
+   */
+  updateSurfaces(focusCm: Vec2 | null, openId = "", targetId = ""): void {
+    let focus = "";
+    let nearest = OVERHEAD_REACH_M;
+    for (const [id, s] of this.surfaces) {
+      const distance = focusCm === null ? Infinity : focusCm.sub(s.pos as Vec2).length() / 100.0;
+      if (distance <= nearest) {
+        nearest = distance;
+        focus = id;
+      }
+      const now = Surfaces.level(distance, id === openId);
+      if (now !== s.level) {
+        s.level = now;
+        this.showSurface(id, now);
+      }
+    }
+    if (this.surfaces.has(targetId)) {
+      focus = targetId;
+    }
+    if (focus !== this.surfaceFocus) {
+      const was = this.surfaceFocus;
+      this.surfaceFocus = focus;
+      for (const id of [was, focus]) {
+        const s = this.surfaces.get(id);
+        if (s !== undefined && s.level !== "") {
+          this.showSurface(id, s.level);
+        }
+      }
+    }
+  }
+
+  /**
+   * The text surface `id` shows now, in the style's `surfaces` block, with
+   * at most `maxLines` headlines when given (a pack whose face has no room
+   * for them all).
+   */
+  surfaceText(id: string, maxLines = -1): string {
+    const s = this.surfaces.get(id);
+    if (s === undefined || s.level === "") {
+      return "";
+    }
+    const most = Math.trunc(Number(this.resolve("surfaces", "near").max_lines ?? 3));
+    return Surfaces.text(s, s.level, maxLines < 0 ? most : Math.min(maxLines, most));
+  }
+
+  /** Draws one display's surface (see setSurfaces); null for a pack that draws none. */
+  makeSurface(_surface: Dict): Object3D | null {
+    return null;
+  }
+
+  /** Shows surface `id` at `level` (Surfaces.FAR, NEAR or OPEN). */
+  showSurface(_id: string, _level: string): void {}
 
   // ---- Shared bookkeeping ----
 

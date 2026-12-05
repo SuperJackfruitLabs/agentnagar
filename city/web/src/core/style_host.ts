@@ -12,20 +12,23 @@
 // the same one step it is in Godot.
 //
 // Not carried over yet: first person and the look settings' first-person
-// half (W3), the displays' surfaces and the map's picture (W5).
+// half (W3).
 
 import { Group } from "three";
+import type { WebGLRenderer } from "three";
 import { Assets } from "./assets";
 import * as CityGeometry from "./city_geometry";
 import type { Facility } from "./cutaway";
 import { CutawayRule, facilitiesOf } from "./cutaway";
 import type { Dict } from "./gd";
-import { Vec2, clampf, fposmod, hashString, moveToward, radToDeg } from "./gd";
+import { Rect2, Vec2, clampf, fposmod, hashString, moveToward, radToDeg } from "./gd";
 import type { Motion } from "./motion";
 import { point } from "./motion";
 import type { SceneModel } from "./scene_model";
 import { SoftContacts } from "./soft_contacts";
-import { StylePack, WALK_CM_S } from "../styles/style_pack";
+import { StylePack, WALK_CM_S, callDeferred } from "../styles/style_pack";
+import type { MapPicture } from "../styles/style_pack";
+import { Signal } from "./ui/screen";
 
 export const DAY_EASE_MAX = 30.0;
 /** How fast shown rain follows the world's, per second. */
@@ -72,6 +75,10 @@ export class StyleHost extends Group {
   soft: SoftContacts | null = null;
   /** Where the styles folder is served (a pack's files are under it). */
   stylesUrl = "styles";
+  /** The displays' surfaces with their panels (see Surfaces.ofLayout), given to every pack activated, which draws them. */
+  surfaces: Dict[] = [];
+  /** The renderer the page draws with, handed to the pack shown when it is asked for the map's picture. */
+  renderer: WebGLRenderer | null = null;
 
   private readonly registered = new Map<string, Registered>();
   private facilities = new Map<string, Facility>();
@@ -234,6 +241,7 @@ export class StyleHost extends Group {
       return this.fail(`${dir} could not build the world`);
     }
     next.buildScenery(manifest.scenery ?? []);
+    next.setSurfaces(this.surfaces);
     if (this.pack !== null) {
       this.pack.teardown();
       this.remove(this.pack);
@@ -242,6 +250,7 @@ export class StyleHost extends Group {
     this.pack = pack;
     this.packDir = dir;
     this.lastError = "";
+    this.mapKept = null;
     pack.onShown();
     pack.applyLook();
     this.readLines(manifest);
@@ -289,6 +298,7 @@ export class StyleHost extends Group {
   /** Low quality on or off, now and for every pack activated later. */
   setQualityLow(on: boolean): void {
     this.qualityLow = on;
+    this.mapKept = null;
     if (this.pack !== null) {
       this.pack.qualityLow = on;
       this.pack.onShown();
@@ -613,6 +623,15 @@ export class StyleHost extends Group {
   }
 
   /**
+   * Each display's level of detail, for someone at `focusCm` (ground cm, or
+   * null), with the overlay open on `openId` and the player targeting
+   * `targetId` (see StylePack.updateSurfaces).
+   */
+  updateSurfaces(focusCm: Vec2 | null, openId = "", targetId = ""): void {
+    this.pack?.updateSurfaces(focusCm, openId, targetId);
+  }
+
+  /**
    * Places every walker but the avatar for fraction `t` of the current tick,
    * `rate` ticks a second (0 while paused), walking while shown moving.
    */
@@ -718,6 +737,67 @@ export class StyleHost extends Group {
     if (moving) {
       pack.setStride(id, pace * this.rate);
     }
+  }
+
+  /** The map's base picture from the pack shown, with the folder of the pack that drew it. */
+  readonly mapReady = new Signal<[MapPicture, string]>();
+
+  /**
+   * The last picture the pack shown drew, and what it was asked for, or
+   * null. Kept until another pack is shown (a style switch, or the same
+   * style shown anew) or the quality changes. A stand-in (StylePack.standIn:
+   * nothing could be drawn) is never kept.
+   */
+  private mapKept: { dir: string; extent: Rect2; size: Vec2; picture: MapPicture } | null = null;
+  /** What the waiting request asks for. */
+  private mapWanted: { extent: Rect2; size: Vec2 } | null = null;
+  /** The pack whose answer is listened for, and the listener. */
+  private mapListening: { pack: StylePack; fn: (picture: MapPicture) => void } | null = null;
+
+  /**
+   * Asks the pack shown for the district from straight above (see
+   * StylePack.requestMap); its answer comes as `mapReady`. The pack's
+   * signal is listened to once per request, so a pack switched away never
+   * answers for the one after it. The picture is kept (map spec section 4):
+   * the same extent again, at the size it was drawn at or smaller, is
+   * answered with it, a moment later, and the pack draws nothing. A larger
+   * size (the window grew past it) is drawn anew.
+   */
+  requestMap(extentM: Rect2, sizePx: Vec2): void {
+    const pack = this.pack;
+    if (pack === null) {
+      return;
+    }
+    const kept = this.mapKept;
+    if (kept !== null && kept.dir === this.packDir && kept.extent.equals(extentM) && kept.size.x >= sizePx.x && kept.size.y >= sizePx.y) {
+      const dir = this.packDir;
+      callDeferred(() => this.mapReady.emit(kept.picture, dir));
+      return;
+    }
+    // Requests still waiting share the one answer the pack gives them all.
+    if (this.mapListening === null || this.mapListening.pack !== pack) {
+      const dir = this.packDir;
+      const fn = (picture: MapPicture): void => {
+        pack.mapReady.disconnect(fn);
+        if (this.mapListening?.fn === fn) {
+          this.mapListening = null;
+        }
+        this.forwardMap(picture, dir);
+      };
+      pack.mapReady.connect(fn);
+      this.mapListening = { pack, fn };
+    }
+    this.mapWanted = { extent: extentM.clone(), size: sizePx };
+    pack.renderer = this.renderer;
+    pack.requestMap(extentM, sizePx);
+  }
+
+  private forwardMap(picture: MapPicture, dir: string): void {
+    // The pack draws the latest request; its answer is kept for it.
+    if (dir === this.packDir && this.mapWanted !== null && !StylePack.isStandIn(picture)) {
+      this.mapKept = { dir, extent: this.mapWanted.extent, size: this.mapWanted.size, picture };
+    }
+    this.mapReady.emit(picture, dir);
   }
 
   setNames(on: boolean): void {
