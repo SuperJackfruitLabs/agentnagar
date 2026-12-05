@@ -16,6 +16,8 @@ import { StyleHost } from "../src/core/style_host";
 import { parse } from "../src/core/args";
 import { Main } from "../src/main";
 import { WorldDriver } from "../src/core/world_driver";
+import { LowpolyTropicalPack } from "../src/styles/lowpoly_tropical/pack";
+import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
 import { VoxelPack } from "../src/styles/voxel/pack";
 
@@ -151,4 +153,40 @@ export async function bootedMain(args: readonly string[]): Promise<Main> {
     throw new Error("the voxel pack was not shown: " + main.host.lastError);
   }
   return main;
+}
+
+/**
+ * The 3D packs this build has, by folder: what a Godot test that loops over
+ * the styles loops over here (the pixel-art pack is not one of them).
+ */
+export const PACKS_3D: Readonly<Record<string, () => Pack3D>> = {
+  lowpoly_tropical: () => new LowpolyTropicalPack(),
+  voxel: () => new VoxelPack(),
+};
+
+/** The folders of the 3D packs, in the order the host finds them (by their `order`). */
+export const STYLES_3D: readonly string[] = Object.keys(PACKS_3D);
+
+/** A host with the 3D packs `dirs` registered and their files loaded. */
+export async function hostWith(dirs: readonly string[] = STYLES_3D): Promise<StyleHost> {
+  await cityModule();
+  const host = new StyleHost();
+  for (const dir of dirs) {
+    host.register(dir, PACKS_3D[dir]);
+    host.setStyle(dir, styleJson(dir), assetsOf(dir));
+    await host.prepare(dir);
+  }
+  return host;
+}
+
+/** The 3D pack in folder `dir` built on the district's layout, shown by a host. */
+export async function packOf(dir: string): Promise<{ host: StyleHost; pack: Pack3D; model: SceneModel; motion: Motion; layout: Dict }> {
+  const host = await hostWith([dir]);
+  const layout = await districtLayout();
+  const model = new SceneModel();
+  const motion = new Motion();
+  if (!host.activate(dir, layout, model, motion, 0)) {
+    throw new Error(`the ${dir} pack was not shown: ` + host.lastError);
+  }
+  return { host, pack: host.pack as Pack3D, model, motion, layout };
 }

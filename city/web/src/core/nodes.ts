@@ -8,6 +8,7 @@
 // "the mesh nodes under this piece" and "this mesh node's surfaces".
 
 import { Box3, Matrix4, Mesh, Object3D, Vector3 } from "three";
+import type { Material } from "three";
 
 /** The name a node was given in its file (the loader may add a suffix to `name`). */
 export function nameOf(node: Object3D): string {
@@ -70,6 +71,26 @@ export function surfacesOf(meshNode: Object3D): Mesh[] {
     return [meshNode as Mesh];
   }
   return meshNode.children.filter((c) => c.userData.surface !== undefined && (c as Mesh).isMesh === true) as Mesh[];
+}
+
+/**
+ * The materials everything under `root` (itself included) draws with, each
+ * once: its mesh nodes' surfaces', and those of the meshes drawn for them
+ * (many copies at a time, or folded together).
+ */
+export function materialsUnder(root: Object3D): Material[] {
+  const out = new Set<Material>();
+  root.traverse((node) => {
+    const material = (node as Mesh).isMesh === true ? (node as Mesh).material : null;
+    if (Array.isArray(material)) {
+      for (const m of material) {
+        out.add(m);
+      }
+    } else if (material !== null) {
+      out.add(material);
+    }
+  });
+  return [...out];
 }
 
 /** A mesh node's bounds in its own frame (Mesh.get_aabb()). */

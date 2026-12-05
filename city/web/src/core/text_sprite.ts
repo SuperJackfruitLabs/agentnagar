@@ -5,6 +5,7 @@
 // Without a page (the unit tests) it keeps its text and draws nothing.
 
 import { CanvasTexture, LinearFilter, Sprite, SpriteMaterial } from "three";
+import { flatOut } from "./lit";
 
 export interface TextStyle {
   /** The font's size in the label's own pixels (Label3D.font_size). */
@@ -25,7 +26,7 @@ export class TextSprite extends Sprite {
 
   constructor(private readonly style: TextStyle) {
     // Drawn over everything, as Label3D's no_depth_test.
-    super(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false }));
+    super(flatOut(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false })));
     this.renderOrder = 10;
     this.userData.noBatch = true;
   }

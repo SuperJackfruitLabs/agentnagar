@@ -1,15 +1,20 @@
-// Loads a style pack's files for the web client: its kit pieces (GLB), read
-// from where the Godot client keeps them. This file follows no GDScript
-// file: it stands in for Godot's ResourceLoader and scene importer.
+// Loads a style pack's files for the web client: its kit pieces (GLB) and
+// its pictures (PNG: a face atlas, the presence icons), read from where the
+// Godot client keeps them. This file follows no GDScript file: it stands in
+// for Godot's ResourceLoader and scene importer.
 //
 // Godot loads a scene when a pack first asks for it; a page cannot wait
 // inside a function, so a pack's pieces are all fetched and parsed before
 // it is built (`preload`), and `scene` then gives a copy at once, as
 // `load(path).instantiate()` does. Copies share their meshes and materials,
 // as Godot's instances do, and each file's materials are its own.
+//
+// Where pictures cannot be decoded (the unit tests, which run without a
+// page), a picture is a texture with nothing in it: the packs still give it
+// to the materials that draw with it, and nothing is drawn.
 
 import type { AnimationClip, Material, Object3D } from "three";
-import { Group, MeshStandardMaterial } from "three";
+import { Group, MeshStandardMaterial, SRGBColorSpace, Texture } from "three";
 import { lit } from "./lit";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
@@ -23,8 +28,23 @@ interface Loaded {
   skinned: boolean;
 }
 
+/** Whether this is a page that can decode a picture. */
+function decodes(): boolean {
+  return typeof createImageBitmap === "function";
+}
+
+/** Stands in for the loader's own texture loader where no picture can be decoded. */
+const EMPTY_PICTURES = {
+  load(_url: string, onLoad: (texture: Texture) => void): Texture {
+    const texture = new Texture();
+    onLoad(texture);
+    return texture;
+  },
+};
+
 export class Assets {
   private readonly loaded = new Map<string, Loaded>();
+  private readonly pictures = new Map<string, Texture>();
   /** Paths asked for that could not be read or parsed, with why. */
   readonly failed = new Map<string, string>();
   /** How many bytes each file read was. */
@@ -46,12 +66,22 @@ export class Assets {
   /** Fetches and parses every path of `paths` not loaded yet, together. */
   async preload(paths: Iterable<string>): Promise<void> {
     const loader = new GLTFLoader();
-    const wanted = [...new Set(paths)].filter((p) => !this.loaded.has(p) && !this.failed.has(p));
+    if (!decodes()) {
+      loader.register((parser) => {
+        (parser as unknown as { textureLoader: unknown }).textureLoader = EMPTY_PICTURES;
+        return { name: "CITY_empty_pictures" };
+      });
+    }
+    const wanted = [...new Set(paths)].filter((p) => !this.loaded.has(p) && !this.pictures.has(p) && !this.failed.has(p));
     await Promise.all(
       wanted.map(async (path) => {
         try {
           const bytes = await this.read(path);
           this.sizes.set(path, bytes.byteLength);
+          if (!path.endsWith(".glb")) {
+            this.pictures.set(path, await picture(bytes));
+            return;
+          }
           const gltf = await loader.parseAsync(bytes, "");
           let skinned = false;
           gltf.scene.traverse((o) => {
@@ -88,7 +118,15 @@ export class Assets {
   }
 
   has(path: string): boolean {
-    return this.loaded.has(path);
+    return this.loaded.has(path) || this.pictures.has(path);
+  }
+
+  /**
+   * The picture at `path` (a PNG) as a texture, its first row at the top as
+   * a kit's own textures have theirs; null when it was not loaded.
+   */
+  texture(path: string): Texture | null {
+    return this.pictures.get(path) ?? null;
   }
 
   /** A new copy of the scene at `path`, or null when it was not loaded. */
@@ -111,4 +149,16 @@ export class Assets {
   prototype(path: string): Object3D | null {
     return this.loaded.get(path)?.scene ?? null;
   }
+}
+
+/** A PNG's bytes as a texture in the kit's own orientation and colours (sRGB). */
+async function picture(bytes: ArrayBuffer): Promise<Texture> {
+  const texture = new Texture();
+  texture.flipY = false;
+  texture.colorSpace = SRGBColorSpace;
+  if (decodes()) {
+    texture.image = await createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    texture.needsUpdate = true;
+  }
+  return texture;
 }

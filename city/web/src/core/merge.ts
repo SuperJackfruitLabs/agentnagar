@@ -13,7 +13,7 @@ import { BufferAttribute, BufferGeometry, Mesh, MeshStandardMaterial, SkinnedMes
 import type { Material, Object3D } from "three";
 import { colourToHtml } from "./gd";
 import type { SpringConstants } from "./lit";
-import { faded, isPlain, plainFor, plainKey, plainMaterial } from "./lit";
+import { faded, isPlain, isToon, plainFor, plainKey, plainMaterial } from "./lit";
 import { surfacesOf } from "./nodes";
 import { HIDDEN_LAYER } from "./static_batch";
 
@@ -45,6 +45,8 @@ export function mergeColoured(plain: readonly Mesh[]): BufferGeometry {
     const nor = g.getAttribute("normal");
     const uv1 = g.getAttribute("uv1");
     const c = (s.material as MeshStandardMaterial).color;
+    // A kit baked to vertex colours carries them itself (linear, as glTF has them).
+    const own = (s.material as MeshStandardMaterial).vertexColors ? g.getAttribute("color") : undefined;
     for (let k = 0; k < pos.count; k++) {
       const at = (v + k) * 3;
       position[at] = pos.getX(k);
@@ -53,9 +55,9 @@ export function mergeColoured(plain: readonly Mesh[]): BufferGeometry {
       normal[at] = nor !== undefined ? nor.getX(k) : 0;
       normal[at + 1] = nor !== undefined ? nor.getY(k) : 1;
       normal[at + 2] = nor !== undefined ? nor.getZ(k) : 0;
-      tint[at] = c.r;
-      tint[at + 1] = c.g;
-      tint[at + 2] = c.b;
+      tint[at] = own !== undefined ? c.r * own.getX(k) : c.r;
+      tint[at + 1] = own !== undefined ? c.g * own.getY(k) : c.g;
+      tint[at + 2] = own !== undefined ? c.b * own.getZ(k) : c.b;
       if (weights !== null) {
         weights[v + k] = uv1 !== undefined ? uv1.getX(k) : 0;
       }
@@ -223,7 +225,7 @@ export function setOpacity(meshes: readonly Mesh[], opacity: number): void {
       m = faded(solid, solid.opacity * q);
       if (solid.vertexColors) {
         // A plain material is shared by its kind; its fade is too.
-        m = plainMaterial(solid.roughness, solid.metalness, solid.side, `fade${q}`);
+        m = plainMaterial(solid.roughness, solid.metalness, solid.side, `fade${q}`, null, isToon(solid));
         m.transparent = true;
         m.opacity = q;
         m.depthWrite = q > 0.5;

@@ -11,6 +11,9 @@
 // station computer's live feed on a screen (W6); the displays' surfaces and
 // the map's base picture (W5). Their hooks are left out rather than stubbed,
 // so nothing here pretends to do them.
+//
+// `original` reads a material's `userData` where Godot reads a resource's
+// meta.
 
 import { Group, Vector3 } from "three";
 import type { Camera, Object3D } from "three";
@@ -827,6 +830,19 @@ export class StylePack extends Group {
    * been torn down, so settings made here are not undone by the one going.
    */
   onShown(): void {}
+
+  /**
+   * A shared resource's value before any pack changed it: recorded on the
+   * resource the first time a pack asks, so a pack built while another still
+   * holds the resource changed never takes that change for the original.
+   */
+  static original<T>(res: { userData: Record<string, unknown> }, key: string, current: T): T {
+    const meta = "original_" + key;
+    if (!(meta in res.userData)) {
+      res.userData[meta] = current;
+    }
+    return res.userData[meta] as T;
+  }
 
   /**
    * Drops what a dressed occupant will never show (a pack that builds

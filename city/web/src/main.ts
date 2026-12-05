@@ -28,6 +28,7 @@ import { PlayHud } from "./core/ui/play_hud";
 import { SPEEDS, WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack } from "./styles/style_pack";
+import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
 import { VoxelPack } from "./styles/voxel/pack";
 
 const BUILD_HINT = "The city's world module is not built.\nRun: city/scripts/build-web.sh\nthen reload this page.";
@@ -89,6 +90,7 @@ export class Main {
     this.hud.restyle(null, null);
     this.host.stylesUrl = CityPaths.stylesDir();
     this.host.register("voxel", () => new VoxelPack());
+    this.host.register("lowpoly_tropical", () => new LowpolyTropicalPack());
 
     // Everything the page needs is asked for at once; the world loads while
     // the pack's pieces come down.

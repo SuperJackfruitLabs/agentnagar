@@ -7,7 +7,7 @@
 
 import { BackSide, BoxGeometry, Color, Mesh, ShaderMaterial, Vector3 } from "three";
 import { degToRad } from "./gd";
-import { skyColours } from "./lit";
+import { flatOut, skyColours } from "./lit";
 
 const VERTEX = /* glsl */ `
 varying vec3 vDirection;
@@ -81,6 +81,8 @@ export class Sky extends Mesh<BoxGeometry, ShaderMaterial> {
         },
       }),
     );
+    // Where a pack keeps its surfaces' directions, the sky faces the eye.
+    flatOut(this.material, true);
     this.name = "Sky";
     this.frustumCulled = false;
     // After everything solid, so only the sky that shows is shaded.
@@ -107,6 +109,11 @@ export class Sky extends Mesh<BoxGeometry, ShaderMaterial> {
   }
   get sunColour(): Color {
     return this.material.uniforms.sunColour.value as Color;
+  }
+
+  /** The sun's disc: the light's angular distance, in degrees (none at 0). */
+  setSunSize(degrees: number): void {
+    this.material.uniforms.sunSize.value = degToRad(degrees);
   }
 
   /** ProceduralSkyMaterial.sun_angle_max (degrees) and sun_curve. */

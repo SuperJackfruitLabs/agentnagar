@@ -37,11 +37,22 @@ class Accumulator {
   positions: number[] = [];
   normals: number[] = [];
   colours: number[] = [];
+  uvs: number[] = [];
   indices: number[] = [];
+  /**
+   * `plain`: drawn through a shared material, each vertex carrying its
+   * surface's colour. Otherwise the material is the surface's own, and its
+   * vertices carry what it reads: their colours where it is coloured by
+   * vertex (`coloured`), their place in its picture where it has one
+   * (`mapped`).
+   */
   constructor(
     readonly material: Material,
+    readonly plain: boolean,
     readonly coloured: boolean,
+    readonly mapped: boolean,
     readonly castShadow: boolean,
+    readonly receiveShadow: boolean,
   ) {}
 }
 
@@ -56,6 +67,9 @@ function append(acc: Accumulator, mesh: Mesh, matrix: Matrix4, source: MeshStand
   }
   const base = acc.positions.length / 3;
   const normalMatrix = new Matrix3().getNormalMatrix(matrix);
+  // A kit baked to vertex colours carries them itself (linear, as glTF has them).
+  const own = source.vertexColors ? g.getAttribute("color") : undefined;
+  const uv = acc.mapped ? g.getAttribute("uv") : undefined;
   for (let k = 0; k < pos.count; k++) {
     scratch.fromBufferAttribute(pos, k).applyMatrix4(matrix);
     acc.positions.push(scratch.x, scratch.y, scratch.z);
@@ -65,8 +79,25 @@ function append(acc: Accumulator, mesh: Mesh, matrix: Matrix4, source: MeshStand
     } else {
       acc.normals.push(0, 1, 0);
     }
-    if (acc.coloured) {
-      acc.colours.push(source.color.r, source.color.g, source.color.b);
+    if (acc.plain) {
+      if (own !== undefined) {
+        acc.colours.push(source.color.r * own.getX(k), source.color.g * own.getY(k), source.color.b * own.getZ(k));
+      } else {
+        acc.colours.push(source.color.r, source.color.g, source.color.b);
+      }
+    } else if (acc.coloured) {
+      if (own !== undefined) {
+        acc.colours.push(own.getX(k), own.getY(k), own.getZ(k));
+      } else {
+        acc.colours.push(1, 1, 1);
+      }
+    }
+    if (acc.mapped) {
+      if (uv !== undefined) {
+        acc.uvs.push(uv.getX(k), uv.getY(k));
+      } else {
+        acc.uvs.push(0, 0);
+      }
     }
   }
   // A mirrored piece (a negative scale) turns its faces inside out.
@@ -89,7 +120,7 @@ function build(acc: Accumulator): Mesh {
   const g = new BufferGeometry();
   g.setAttribute("position", new BufferAttribute(new Float32Array(acc.positions), 3));
   g.setAttribute("normal", new BufferAttribute(new Float32Array(acc.normals), 3));
-  if (acc.coloured) {
+  if (acc.plain || acc.coloured) {
     // Linear colours in 16 bits: 8 would band the kit's darkest tones.
     const packed = new Uint16Array(acc.colours.length);
     for (let k = 0; k < packed.length; k++) {
@@ -97,13 +128,16 @@ function build(acc: Accumulator): Mesh {
     }
     g.setAttribute("color", new BufferAttribute(packed, 3, true));
   }
+  if (acc.mapped) {
+    g.setAttribute("uv", new BufferAttribute(new Float32Array(acc.uvs), 2));
+  }
   const count = acc.positions.length / 3;
   g.setIndex(new BufferAttribute(count > 65535 ? new Uint32Array(acc.indices) : new Uint16Array(acc.indices), 1));
   g.computeBoundingSphere();
   g.computeBoundingBox();
   const mesh = new Mesh(g, acc.material);
   mesh.castShadow = acc.castShadow;
-  mesh.receiveShadow = true;
+  mesh.receiveShadow = acc.receiveShadow;
   mesh.matrixAutoUpdate = false;
   return mesh;
 }
@@ -142,7 +176,7 @@ export function bake(root: Object3D): { sources: number; draws: number } {
         const material = mesh.material as Material;
         if (material instanceof MeshStandardMaterial && mesh.layers.mask !== 1 << HIDDEN_LAYER) {
           const plain = isPlain(material);
-          let key = (plain ? "P" + plainKey(material) : material.uuid) + (mesh.castShadow ? "|s" : "|n");
+          let key = (plain ? "P" + plainKey(material) : material.uuid) + (mesh.castShadow ? "|s" : "|n") + (mesh.receiveShadow ? "" : "|u");
           if (owner === root) {
             mesh.geometry.computeBoundingBox();
             mesh.geometry.boundingBox?.getCenter(scratch).applyMatrix4(m);
@@ -155,7 +189,7 @@ export function bake(root: Object3D): { sources: number; draws: number } {
           }
           let acc = accs.get(key);
           if (acc === undefined) {
-            acc = new Accumulator(plain ? plainFor(material) : material, plain, mesh.castShadow);
+            acc = new Accumulator(plain ? plainFor(material) : material, plain, material.vertexColors, material.map !== null, mesh.castShadow, mesh.receiveShadow);
             accs.set(key, acc);
           }
           append(acc, mesh, m, material);
