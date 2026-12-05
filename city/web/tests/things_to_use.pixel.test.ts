@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // Follows city/godot/tests/test_things_to_use.gd: its pixel-art tests.
 //
 // Pixel art draws the noticeboard, plaque, kiosk, steps, low wall,

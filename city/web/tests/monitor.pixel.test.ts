@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // Follows city/godot/tests/test_monitor.gd: its pixel-art tests.
 //
 // Pixel art draws the workstation from its kit, a sprite rendered at each

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // Follows city/godot/tests/test_sway.gd: its pixel-art tests.
 //
 // In pixel art a meadow's clump plays its three rustle frames as people
