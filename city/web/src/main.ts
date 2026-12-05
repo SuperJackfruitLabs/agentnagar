@@ -31,6 +31,7 @@ import { StylePack } from "./styles/style_pack";
 import { AnimeCelPack } from "./styles/anime_cel/pack";
 import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
 import { NeonNoirPack } from "./styles/neon_noir/pack";
+import { SolarpunkPack } from "./styles/solarpunk/pack";
 import { VoxelPack } from "./styles/voxel/pack";
 
 const BUILD_HINT = "The city's world module is not built.\nRun: city/scripts/build-web.sh\nthen reload this page.";
@@ -94,6 +95,7 @@ export class Main {
     this.host.register("voxel", () => new VoxelPack());
     this.host.register("lowpoly_tropical", () => new LowpolyTropicalPack());
     this.host.register("anime_cel", () => new AnimeCelPack());
+    this.host.register("solarpunk", () => new SolarpunkPack());
     this.host.register("neon_noir", () => new NeonNoirPack());
 
     // Everything the page needs is asked for at once; the world loads while

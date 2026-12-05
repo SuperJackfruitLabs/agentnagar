@@ -30,6 +30,7 @@ export const PACKS: Record<string, { prefix: string; pieces: readonly string[] }
   voxel: { prefix: KIT_PREFIX, pieces: PIECES },
   lowpoly_tropical: { prefix: Lowpoly.KIT_PREFIX, pieces: Lowpoly.PIECES },
   anime_cel: { prefix: Anime.KIT_PREFIX, pieces: Anime.PIECES },
+  solarpunk: { prefix: Lit.KIT_PREFIX, pieces: Lit.PIECES },
   neon_noir: { prefix: Lit.KIT_PREFIX, pieces: Lit.PIECES },
 };
 

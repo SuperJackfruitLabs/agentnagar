@@ -19,6 +19,7 @@ import { WorldDriver } from "../src/core/world_driver";
 import { AnimeCelPack } from "../src/styles/anime_cel/pack";
 import { LowpolyTropicalPack } from "../src/styles/lowpoly_tropical/pack";
 import { NeonNoirPack } from "../src/styles/neon_noir/pack";
+import { SolarpunkPack } from "../src/styles/solarpunk/pack";
 import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
 import { VoxelPack } from "../src/styles/voxel/pack";
@@ -165,6 +166,7 @@ export const PACKS_3D: Readonly<Record<string, () => Pack3D>> = {
   lowpoly_tropical: () => new LowpolyTropicalPack(),
   voxel: () => new VoxelPack(),
   anime_cel: () => new AnimeCelPack(),
+  solarpunk: () => new SolarpunkPack(),
   neon_noir: () => new NeonNoirPack(),
 };
 
