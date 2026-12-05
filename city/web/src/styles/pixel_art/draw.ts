@@ -15,12 +15,12 @@
 //   with the lamps: Godot's PointLight2D in its add mode adds the light's
 //   colour times the lit item's own colour, so each pixel the canvas drew
 //   is its colour times one plus the lamps' light there (each lamp's pool
-//   its 128 x 64 radial gradient, scaled, sampled per texel as Godot's
-//   nearest filter does); the clear colour round the district is not lit.
+//   its 128 x 64 radial gradient, scaled, sampled with linear filtering as
+//   Godot samples a light); the clear colour round the district is not lit.
 // - Rain (rain_overlay.ts) is drawn over that, in the page's own pixels, as
 //   its CanvasLayer is over the world.
 // - A name tag's text is drawn by the page's 2D canvas into a picture of
-//   its own, with its outline, at 1 world pixel a pixel.
+//   its own, with its outline, at the device pixels it is shown at.
 
 import {
   BufferAttribute,
@@ -59,7 +59,7 @@ const STRIDE = 9;
 /** The most lamps the light pass takes; the district has far fewer. */
 export const MAX_LAMPS = 128;
 /** The name tags' picture. */
-const TEXT_PAGE = 1024;
+const TEXT_PAGE = 2048;
 
 /** One z index's quads for a frame, in the order they came. */
 class Bucket implements DrawList {
@@ -136,9 +136,9 @@ class Bucket implements DrawList {
     const left = x + slot.dx;
     const top = y + slot.dy;
     this.vertex(at, left, top, slot.x, slot.y, m, MODE_TEXT);
-    this.vertex(at + STRIDE, left + slot.w, top, slot.x + slot.w, slot.y, m, MODE_TEXT);
-    this.vertex(at + STRIDE * 2, left + slot.w, top + slot.h, slot.x + slot.w, slot.y + slot.h, m, MODE_TEXT);
-    this.vertex(at + STRIDE * 3, left, top + slot.h, slot.x, slot.y + slot.h, m, MODE_TEXT);
+    this.vertex(at + STRIDE, left + slot.worldW, top, slot.x + slot.w, slot.y, m, MODE_TEXT);
+    this.vertex(at + STRIDE * 2, left + slot.worldW, top + slot.worldH, slot.x + slot.w, slot.y + slot.h, m, MODE_TEXT);
+    this.vertex(at + STRIDE * 3, left, top + slot.worldH, slot.x, slot.y + slot.h, m, MODE_TEXT);
     this.images[this.count] = null;
     this.count += 1;
   }
@@ -150,6 +150,9 @@ interface TextSlot {
   y: number;
   w: number;
   h: number;
+  worldW: number;
+  worldH: number;
+  scale: number;
   dx: number;
   dy: number;
   version: number;
@@ -363,9 +366,10 @@ export class PixelDraw extends Group {
       lamps[n * 4 + 1] = (g.y - cam.y) * s + half.y;
       lamps[n * 4 + 2] = lamp.textureScale * s;
       lamps[n * 4 + 3] = lamp.textureScale * s;
-      colours[n * 4] = lamp.color.r * lamp.energy;
-      colours[n * 4 + 1] = lamp.color.g * lamp.energy;
-      colours[n * 4 + 2] = lamp.color.b * lamp.energy;
+      // The gradient's colour as its texture holds it (a byte a channel), times the energy.
+      colours[n * 4] = (Math.floor(lamp.color.r * 255) / 255) * lamp.energy;
+      colours[n * 4 + 1] = (Math.floor(lamp.color.g * 255) / 255) * lamp.energy;
+      colours[n * 4 + 2] = (Math.floor(lamp.color.b * 255) / 255) * lamp.energy;
       colours[n * 4 + 3] = 1;
       n += 1;
     }
@@ -526,8 +530,11 @@ export class PixelDraw extends Group {
 
   /** The name tag's picture, drawn into the text page when its words changed; null where there is no page to draw on. */
   textSlot(label: Label2D): TextSlot | null {
+    // Drawn at the device pixels it shows at, as Godot draws a label's
+    // glyphs at the canvas's scale.
+    const scale = this.pack.deviceScale();
     const had = label.userData.textSlot as TextSlot | undefined;
-    if (had !== undefined && had.version === label.version && had.page === this.textShelf.page && this.text !== null) {
+    if (had !== undefined && had.version === label.version && had.page === this.textShelf.page && had.scale === scale && this.text !== null) {
       return had;
     }
     const text = this.textPage();
@@ -535,16 +542,15 @@ export class PixelDraw extends Group {
       return null;
     }
     const ctx = text.context;
-    const font = `${label.fontSize}px ${label.font}`;
-    ctx.font = font;
+    ctx.font = `${label.fontSize * scale}px ${label.font}`;
     const lines = label.text.split("\n");
-    const pad = label.outlineSize + 1;
+    // In world pixels: the outline's reach round the glyphs, and a line's height.
+    const pad = Math.ceil(label.outlineSize / 2) + 1;
     const lineH = Math.ceil(label.fontSize * 1.4);
-    const widths = lines.map((l) => Math.ceil(ctx.measureText(l).width));
-    const textW = Math.max(...widths, 0);
-    const boxW = Math.max(label.size.x, textW);
-    const w = Math.ceil(boxW) + pad * 2;
-    const h = lineH * lines.length + pad * 2;
+    const widths = lines.map((l) => ctx.measureText(l).width / scale);
+    const boxW = Math.max(label.size.x, Math.ceil(Math.max(...widths, 0)));
+    const w = Math.ceil((boxW + pad * 2) * scale);
+    const h = Math.ceil((lineH * lines.length + pad * 2) * scale);
     let shelf = this.textShelf;
     if (shelf.x + w > TEXT_PAGE) {
       shelf.x = 0;
@@ -564,17 +570,17 @@ export class PixelDraw extends Group {
     ctx.clearRect(x, y, w, h);
     ctx.textBaseline = "top";
     ctx.lineJoin = "round";
-    ctx.lineWidth = label.outlineSize * 2;
+    ctx.lineWidth = label.outlineSize * scale;
     ctx.strokeStyle = css(label.outlineColor);
     ctx.fillStyle = css(label.fontColor);
     lines.forEach((line, k) => {
-      const lx = x + pad + Math.round((boxW - widths[k]) / 2);
-      const ly = y + pad + k * lineH + Math.round((lineH - label.fontSize) / 2);
+      const lx = x + Math.round((pad + (boxW - widths[k]) / 2) * scale);
+      const ly = y + Math.round((pad + k * lineH + (lineH - label.fontSize) / 2) * scale);
       ctx.strokeText(line, lx, ly);
       ctx.fillText(line, lx, ly);
     });
     text.texture.needsUpdate = true;
-    const slot: TextSlot = { x, y, w, h, dx: -pad, dy: -pad, version: label.version, page: shelf.page };
+    const slot: TextSlot = { x, y, w, h, worldW: w / scale, worldH: h / scale, dx: -pad, dy: -pad, version: label.version, page: shelf.page, scale };
     label.userData.textSlot = slot;
     return slot;
   }
@@ -657,6 +663,12 @@ uniform vec4 uLamp[${MAX_LAMPS}];
 uniform vec4 uLampColour[${MAX_LAMPS}];
 uniform float uHeight;
 out vec4 fragColor;
+// A texel of GradientTexture2D's radial fill: its offset from (x / (w - 1),
+// y / (h - 1)) to the middle, its alpha stored in a byte.
+float gradient(vec2 t) {
+  vec2 uv = clamp(t, vec2(0.0), vec2(127.0, 63.0)) / vec2(127.0, 63.0);
+  return floor(clamp(1.0 - length(uv - 0.5) / 0.5, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+}
 void main() {
   vec4 s = texelFetch(uScene, ivec2(gl_FragCoord.xy), 0);
   vec2 at = vec2(gl_FragCoord.x, uHeight - gl_FragCoord.y);
@@ -665,13 +677,15 @@ void main() {
     if (k >= uLamps) {
       break;
     }
-    // The light's 128 x 64 gradient, centred on the lamp, sampled at the texel this pixel falls in.
-    vec2 texel = floor((at - uLamp[k].xy) / uLamp[k].zw + vec2(64.0, 32.0));
-    if (texel.x < 0.0 || texel.y < 0.0 || texel.x >= 128.0 || texel.y >= 64.0) {
+    // The light's 128 x 64 gradient, centred on the lamp, sampled with
+    // linear filtering, as Godot samples a light's texture.
+    vec2 f = (at - uLamp[k].xy) / uLamp[k].zw + vec2(63.5, 31.5);
+    if (f.x < -0.5 || f.y < -0.5 || f.x > 127.5 || f.y > 63.5) {
       continue;
     }
-    vec2 uv = (texel + 0.5) / vec2(128.0, 64.0);
-    float a = clamp(1.0 - length(uv - 0.5) / 0.5, 0.0, 1.0);
+    vec2 i0 = floor(f);
+    vec2 w = f - i0;
+    float a = mix(mix(gradient(i0), gradient(i0 + vec2(1.0, 0.0)), w.x), mix(gradient(i0 + vec2(0.0, 1.0)), gradient(i0 + vec2(1.0, 1.0)), w.x), w.y);
     light += uLampColour[k].rgb * a;
   }
   fragColor = vec4(s.rgb * (1.0 + light) + uClear * (1.0 - s.a), 1.0);

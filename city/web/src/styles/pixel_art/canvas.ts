@@ -409,7 +409,8 @@ export class Label2D extends Node2D {
   version = 0;
   fontSize = 8;
   outlineSize = 3;
-  fontColor: Colour = colour(1, 1, 1, 1);
+  /** Godot's default theme's label colour. */
+  fontColor: Colour = colour(0.875, 0.875, 0.875, 1);
   outlineColor: Colour = colour(0, 0, 0, 1);
   size = new Vec2(120, 24);
   /** The font family the picture is drawn in. */
