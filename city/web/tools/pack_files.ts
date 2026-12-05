@@ -48,8 +48,11 @@ export const SERVED: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-/** The weather glyphs the HUD shows. */
-export const GLYPHS = ["sun.svg", "moon.svg", "rain.svg"];
+/**
+ * The weather glyphs the HUD shows, and the controller's buttons the
+ * prompt and hints show (core/ui/input_glyphs.ts).
+ */
+export const GLYPHS = ["sun.svg", "moon.svg", "rain.svg", ...["a", "b", "x", "y", "back", "start", "ls", "rs", "lb", "rb", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "lt", "rt", "dpad"].map((g) => `${g}.svg`)];
 
 /** A font resource of a style's `ui` block as a path under the styles folder. */
 function underStyles(res: unknown): string | null {
@@ -79,7 +82,8 @@ export function siteFiles(): [string, string][] {
         continue;
       }
       add("styles", tres);
-      const font = underStyles(/path="([^"]+\.(?:ttf|otf))"/.exec(readFileSync(join(ROOTS.styles, tres), "utf8"))?.[1]);
+      // A face may be named as its font file itself, or as a resource over it.
+      const font = /\.(?:ttf|otf)$/.test(tres) ? tres : underStyles(/path="([^"]+\.(?:ttf|otf))"/.exec(readFileSync(join(ROOTS.styles, tres), "utf8"))?.[1]);
       if (font !== null) {
         add("styles", font);
         for (const beside of readdirSync(dirname(join(ROOTS.styles, font)))) {
@@ -88,6 +92,17 @@ export function siteFiles(): [string, string][] {
           }
         }
       }
+    }
+  }
+  for (const dir of Object.keys(PACKS)) {
+    const style = JSON.parse(readFileSync(join(ROOTS.styles, dir, "style.json"), "utf8"));
+    // The style picker's preview, and the interface's frame (a nine-slice).
+    if (existsSync(join(ROOTS.styles, dir, "assets", "preview.png"))) {
+      add("styles", `${dir}/assets/preview.png`);
+    }
+    const frame = underStyles(style.ui?.frame?.texture);
+    if (frame !== null && existsSync(join(ROOTS.styles, frame))) {
+      add("styles", frame);
     }
   }
   add("styles", "tram_layout.json");
