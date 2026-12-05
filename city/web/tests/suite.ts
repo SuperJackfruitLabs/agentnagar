@@ -17,8 +17,14 @@ import { parse } from "../src/core/args";
 import { MemoryStore, Settings } from "../src/core/ui/settings";
 import { Main } from "../src/main";
 import { WorldDriver } from "../src/core/world_driver";
+import { AnimeCelPack } from "../src/styles/anime_cel/pack";
+import { LowpolyTropicalPack } from "../src/styles/lowpoly_tropical/pack";
+import { NeonNoirPack } from "../src/styles/neon_noir/pack";
+import { SolarpunkPack } from "../src/styles/solarpunk/pack";
+import type { Pack3D } from "../src/styles/pack_3d";
 import { StylePack } from "../src/styles/style_pack";
 import { VoxelPack } from "../src/styles/voxel/pack";
+import { PixelArtPack } from "../src/styles/pixel_art/pack";
 import type { SampleFiles } from "../src/core/station/sample_source";
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -211,4 +217,85 @@ export async function bootedMainInPage(args: readonly string[], options: { store
     main.begin();
   }
   return main;
+}
+
+// ---- The pixel-art pack (W7) ----
+
+/** A host with the pixel-art pack registered and its files loaded. */
+export async function pixelHost(): Promise<StyleHost> {
+  await cityModule();
+  const host = new StyleHost();
+  host.register("pixel_art", () => new PixelArtPack());
+  host.setStyle("pixel_art", styleJson("pixel_art"), assetsOf("pixel_art"));
+  await host.prepare("pixel_art");
+  return host;
+}
+
+/** The pixel-art pack built on the district's layout, shown by a host. */
+export async function pixelPack(): Promise<{ host: StyleHost; pack: PixelArtPack; model: SceneModel; motion: Motion; layout: Dict }> {
+  const host = await pixelHost();
+  const layout = await districtLayout();
+  const model = new SceneModel();
+  const motion = new Motion();
+  model.apply({ rooms: [], in_transit: [], time_of_day: 720 });
+  if (!host.activate("pixel_art", layout, model, motion, 0)) {
+    throw new Error("the pixel-art pack was not shown: " + host.lastError);
+  }
+  return { host, pack: host.pack as PixelArtPack, model, motion, layout };
+}
+
+/** main.ts booted on the district with launch options `args` and the pixel-art pack shown, without a page (as bootedMain). */
+export async function bootedPixelMain(args: readonly string[]): Promise<Main> {
+  const main = new Main(null, standInPage());
+  main.options = parse(args);
+  main.host.register("pixel_art", () => new PixelArtPack());
+  main.host.setStyle("pixel_art", styleJson("pixel_art"), assetsOf("pixel_art"));
+  await main.host.prepare("pixel_art");
+  if (!main.startWorld(await cityModule(), districtManifest(), districtFeed())) {
+    throw new Error("the world did not start");
+  }
+  main.activate("pixel_art");
+  if (main.host.packDir !== "pixel_art") {
+    throw new Error("the pixel-art pack was not shown: " + main.host.lastError);
+  }
+  return main;
+}
+
+/**
+ * The 3D packs this build has, by folder: what a Godot test that loops over
+ * the styles loops over here (the pixel-art pack is not one of them).
+ */
+export const PACKS_3D: Readonly<Record<string, () => Pack3D>> = {
+  lowpoly_tropical: () => new LowpolyTropicalPack(),
+  voxel: () => new VoxelPack(),
+  anime_cel: () => new AnimeCelPack(),
+  solarpunk: () => new SolarpunkPack(),
+  neon_noir: () => new NeonNoirPack(),
+};
+
+/** The folders of the 3D packs, in the order the host finds them (by their `order`). */
+export const STYLES_3D: readonly string[] = Object.keys(PACKS_3D);
+
+/** A host with the 3D packs `dirs` registered and their files loaded. */
+export async function hostWith(dirs: readonly string[] = STYLES_3D): Promise<StyleHost> {
+  await cityModule();
+  const host = new StyleHost();
+  for (const dir of dirs) {
+    host.register(dir, PACKS_3D[dir]);
+    host.setStyle(dir, styleJson(dir), assetsOf(dir));
+    await host.prepare(dir);
+  }
+  return host;
+}
+
+/** The 3D pack in folder `dir` built on the district's layout, shown by a host. */
+export async function packOf(dir: string): Promise<{ host: StyleHost; pack: Pack3D; model: SceneModel; motion: Motion; layout: Dict }> {
+  const host = await hostWith([dir]);
+  const layout = await districtLayout();
+  const model = new SceneModel();
+  const motion = new Motion();
+  if (!host.activate(dir, layout, model, motion, 0)) {
+    throw new Error(`the ${dir} pack was not shown: ` + host.lastError);
+  }
+  return { host, pack: host.pack as Pack3D, model, motion, layout };
 }

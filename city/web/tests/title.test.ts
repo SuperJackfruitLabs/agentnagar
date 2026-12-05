@@ -8,11 +8,9 @@
 // recorded (the title's drift, the flights), the port asks the voxel pack's
 // orbit rig, and records the flights by watching the pack's `flyTo`. Other
 // styles a test needs to list or choose are registered for it, drawn by
-// the voxel pack. The map (W5) is not in this build, so the title's
-// "Map & read" stays hidden; and a page cannot close itself, so Quit is
-// never shown (as in Godot's own web build). The 2D pack's previews and
-// camera are not drawn by this build: those parts are noted where they
-// would stand.
+// the voxel pack. A page cannot close itself, so Quit is never shown (as
+// in Godot's own web build). The 2D pack's previews and camera are not
+// drawn by this build: those parts are noted where they would stand.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -157,8 +155,7 @@ test("the title card and its menu", async () => {
   expect(t.nameLabel.style.fontSize, "large").toBe(`${main.ui.displaySize(NAME_SIZE)}px`);
   expect(t.nameLabel.tagName === "H1" && main.stack.root.style.getPropertyValue("--ui-font-display") === main.ui.displayFont, "in the display font").toBe(true);
   expect(t.buttons.map((b) => b.name), "the five actions, in order").toEqual(["Explore", "Map & read", "Settings", "About", "Quit"]);
-  // Godot: "the map is there to read". The map is W5's: hidden until then.
-  expect(t.actionButton("Map & read").hidden, "the map is not in this build").toBe(true);
+  expect(!t.actionButton("Map & read").hidden, "the map is there to read").toBe(true);
   // A page is always "web": Quit is never shown.
   expect(!t.actionButton("Quit").hidden, "Quit only off the web").toBe(false);
   expect(document.activeElement, "Explore has the focus").toBe(t.actionButton("Explore"));
@@ -186,18 +183,17 @@ test("back does nothing on the title", async () => {
   expect(main.stack.top(), "Esc opens no game menu over it").toBe(t);
 });
 
-// Godot's focus neighbours are `links`. With the map hidden (W5) and no
-// Quit on a page, the shown buttons are Explore, Settings and About: down
-// from Explore is Settings, and up wraps to About, the last. (Godot's test
-// names Settings as the last when Quit is hidden, as it was before About
-// came after it.) The title with the map available, as Godot's desktop
-// build has it, is asked of the screen alone below.
+// Godot's focus neighbours are `links`. With no Quit on a page, the shown
+// buttons are Explore, Map & read, Settings and About: down from Explore is
+// Map & read, and up wraps to About, the last. (Godot's test names Settings
+// as the last when Quit is hidden, as it was before About came after it.)
+// The title made alone, on a stack with no main, is asked the same below.
 test("the d pad runs round the title menu", async () => {
   const main = await titled();
   const t = title(main);
   const explore = t.actionButton("Explore");
   const quit = t.actionButton("Quit");
-  expect(t.links.get(explore)?.bottom, "down to the next action shown (Map & read is not in this build)").toBe(t.actionButton("Settings"));
+  expect(t.links.get(explore)?.bottom, "down to Map & read").toBe(t.actionButton("Map & read"));
   expect(t.links.get(explore)?.top, "up wraps to the last").toBe(!quit.hidden ? quit : t.actionButton("About"));
 
   document.body.replaceChildren();

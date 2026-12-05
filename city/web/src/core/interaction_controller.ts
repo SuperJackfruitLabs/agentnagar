@@ -11,12 +11,6 @@
 // straight); `frame()` is the one call site main.ts's own per-frame readers
 // (the prompt, the surface's target) share, so the walk along the
 // crosshair is paid for once a frame.
-//
-// The overlay itself (PanelScreen) is the displays' phase's (W5). Where
-// Godot pushes it, this hands over to main.ts (`panelOpener`, which is
-// Main.onReadBegan), and closes it through the handle it gets back (which
-// calls Main.onReadEnded); the rest of the flow, the read awaited until the
-// core confirms it and closed when it ends, is here as Godot has it.
 
 import type { CityWorld } from "./city_world";
 import type { FpvCamera } from "./fpv_camera";
@@ -32,23 +26,8 @@ import { Signal } from "./ui/screen";
 import type { ScreenStack } from "./ui/screen_stack";
 import type { WorldDriver } from "./world_driver";
 import { StylePack } from "../styles/style_pack";
-
-/** An overlay opened on a target (W5's PanelScreen, or main.ts's stand-in for it). */
-export interface PanelHandle {
-  /** The placement or seat it shows. */
-  readonly target: string;
-  /** Whether it is still open (on the screen stack). */
-  isOpen(): boolean;
-  /** Takes it away. */
-  close(): void;
-}
-
-/**
- * What opens the overlay: `target` read (or inspected), `panel` the panel
- * its placement shows ({} for none), `kind` its kind's catalogue entry,
- * `source` where its content comes from. Main.onReadBegan.
- */
-export type PanelOpener = (target: Dict, reading: boolean, panel: Dict, kind: Dict, source: string) => PanelHandle | null;
+import * as Surfaces from "../styles/surfaces";
+import { PanelScreen } from "./ui/panel_screen";
 
 export class InteractionController {
   /**
@@ -87,8 +66,6 @@ export class InteractionController {
    * only where it says so; unset, wherever Interact offers it.
    */
   watchGate: ((target: Dict) => boolean) | null = null;
-  /** Bound to Main.onReadBegan: opens the overlay (see PanelOpener). */
-  panelOpener: PanelOpener | null = null;
 
   /**
    * The player this frame; main.ts hands it over each call to `frame`
@@ -106,10 +83,10 @@ export class InteractionController {
 
   /** The read the player asked for, until the core has it reading (the overlay then opens) or refuses; {} for none. */
   private awaitedRead: Dict = {};
-  /** The overlay open now (Inspect or Read), else null. */
-  panel: PanelHandle | null = null;
+  /** The overlay open now (Inspect or Read), else null or closed. */
+  panel: PanelScreen | null = null;
   /** The overlay opened for the reading the core confirmed: it closes when that reading ends. */
-  private readingPanel: PanelHandle | null = null;
+  private readingPanel: PanelScreen | null = null;
   /** The using the player was last observed in, as "target|capability", for use_began's edge. */
   private usingKey = "";
   /** The target use_began last announced, until use_ended; {} for none. */
@@ -168,7 +145,7 @@ export class InteractionController {
       }
       return inUse;
     }
-    if ((this.host?.pack?.fpv ?? null) !== null) {
+    if (this.host?.firstPerson === true) {
       const hit = this.fpvTarget();
       return hit.type === "none" ? {} : this.gateWatch(hit);
     }
@@ -399,8 +376,8 @@ export class InteractionController {
       const toOpen = this.awaitedRead;
       this.awaitedRead = {};
       this.readingPanel = this.openPanel(toOpen, true);
-    } else if (this.readingPanel !== null && this.readingPanel.isOpen() && reading !== this.readingPanel.target) {
-      this.readingPanel.close();
+    } else if (this.readingPanel !== null && this.stack?.screens.includes(this.readingPanel) === true && reading !== this.readingPanel.target) {
+      this.stack.remove(this.readingPanel);
       this.readingPanel = null;
     }
   }
@@ -419,20 +396,22 @@ export class InteractionController {
    * Opens the overlay on `target` (see Interact), read or inspected: its
    * kind, and the panel its placement shows when it is bound to one.
    */
-  openPanel(target: Dict, reading = false): PanelHandle | null {
+  openPanel(target: Dict, reading = false): PanelScreen {
     const id = String(target.target);
-    if ((this.host?.pack?.fpv ?? null) !== null && this.captureMouseFn !== null) {
+    if (this.host?.firstPerson === true && this.captureMouseFn !== null) {
       this.captureMouseFn(false);
     }
+    const screen = new PanelScreen();
+    this.stack?.push(screen);
     const panel = target.type === "placement" ? this.panelOf(id) : {};
-    const handle = this.panelOpener !== null ? this.panelOpener(target, reading, panel, StylePack.kinds()[target.kind] ?? {}, this.sourceOf(id)) : null;
-    this.panel = handle;
-    return handle;
+    screen.open(id, panel, StylePack.kinds()[String(target.kind)] ?? {}, reading, this.sourceOf(id));
+    this.panel = screen;
+    return screen;
   }
 
-  /** Whether the overlay `openPanel` opened is still open. */
+  /** Whether the overlay `openPanel` opened is still on the stack. */
   panelOpen(): boolean {
-    return this.panel !== null && this.panel.isOpen();
+    return this.panel !== null && this.stack?.screens.includes(this.panel) === true;
   }
 
   /** The panel placement `id` shows (see city-contracts Panel), or {} when it is bound to none. */
@@ -459,6 +438,15 @@ export class InteractionController {
       }
     }
     return "";
+  }
+
+  /** The displays, each with the panel it shows (see Surfaces.ofLayout). */
+  displays(): Dict[] {
+    const out: Dict[] = Surfaces.ofLayout(this.manifest, StylePack.kinds());
+    for (const d of out) {
+      d.panel = this.panelOf(d.id);
+    }
+    return out;
   }
 
   /**

@@ -6,13 +6,11 @@
 // what it is given: the client passes it the viewer's projection, never the
 // world.
 //
-// Not carried over yet, each with the phase that brings it: the station
-// computer's live feed on a screen (W6); the displays' surfaces and the
-// map's base picture (W5). Their hooks are left out rather than stubbed,
-// so nothing here pretends to do them.
+// `original` reads a material's `userData` where Godot reads a resource's
+// meta.
 
 import { Group, Vector3 } from "three";
-import type { Camera, Mesh, Object3D, Sprite } from "three";
+import type { Camera, Mesh, Object3D, Sprite, Texture, WebGLRenderer } from "three";
 import type { Assets } from "../core/assets";
 import { kinds as catalogueKinds } from "../core/catalogue";
 import * as CityGeometry from "../core/city_geometry";
@@ -25,12 +23,22 @@ import { FpvCamera } from "../core/fpv_camera";
 import { free } from "../core/nodes";
 import * as PlayerMarker from "../core/player_marker";
 import type { TextSprite } from "../core/text_sprite";
+import type { SpriteSoftSet } from "../core/soft_contacts";
+import { Signal } from "../core/ui/screen";
+import * as Surfaces from "./surfaces";
 
 /**
  * Every semantic key the district can emit but the catalogue's kinds (see
  * required()); style.json maps each to an asset or treatment, or lists it
  * under declared_placeholders.
  */
+/** What a workstation's screen shows (StylePack.screens). */
+export interface ScreenShown {
+  state: string;
+  feed: Texture | null;
+  pulse: number;
+}
+
 export const REQUIRED: Readonly<Record<string, readonly string[]>> = {
   occupants: ["GuildAgent", "CityRoleAgent", "PersonalAgent", "SimCitizen", "Human"],
   seats: ["desk", "workstation", "bench", "cafe-table", "reading-chair"],
@@ -55,6 +63,45 @@ export const FPV_TURN_DEG_PER_S = 140.0;
  * camera sees it, the view does not, so it keeps only its shadow.
  */
 export const SHADOW_ONLY_LAYER = 6;
+/** The colour round the district on the map, and the plain picture a style without its own draws. */
+export const MAP_LETTERBOX = "#F4F1EA";
+/** Within this many metres of someone a display is the one in focus (Interact.OVERHEAD_REACH_M). */
+export const OVERHEAD_REACH_M = 1.5;
+
+/**
+ * The map's base picture (Godot's Texture2D): the district from straight
+ * above on a canvas, or, without a page, its size and colour alone; a
+ * stand-in is never kept (see StylePack.standIn).
+ */
+export interface MapPicture {
+  canvas: HTMLCanvasElement | null;
+  width: number;
+  height: number;
+  /** The colour a plain picture is filled with; "" for a drawn one. */
+  colour: string;
+  standIn: boolean;
+}
+
+/** A picture `width` by `height` of `colour` all over. */
+export function plainPicture(width: number, height: number, colour: string): MapPicture {
+  let canvas: HTMLCanvasElement | null = null;
+  if (typeof document !== "undefined") {
+    canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const g = canvas.getContext?.("2d") ?? null;
+    if (g !== null) {
+      g.fillStyle = colour;
+      g.fillRect(0, 0, width, height);
+    }
+  }
+  return { canvas, width, height, colour, standIn: false };
+}
+
+/** Godot's `call_deferred`: `fn` runs once the work under way is done. */
+export function callDeferred(fn: () => void): void {
+  queueMicrotask(fn);
+}
 /** What someone using a thing is doing, on their name tag, by capability. */
 export const USING_WORDS: Readonly<Record<string, string>> = { sit: "sitting", read: "reading", use: "at a workstation" };
 /**
@@ -78,6 +125,8 @@ let tramLayoutShared: Dict = {};
 
 export class StylePack extends Group {
   static readonly REQUIRED = REQUIRED;
+  /** Whether the pack decodes its own pictures from their bytes (a 2D kit's sprites), where a 3D pack is given textures. */
+  readonly rawPictures: boolean = false;
   static readonly WALK_CM_S = WALK_CM_S;
   static readonly DOOR_S = DOOR_S;
   static readonly PORTAL_FADE_CM = PORTAL_FADE_CM;
@@ -155,11 +204,13 @@ export class StylePack extends Group {
   walls: CityGeometry.Wall[] = [];
 
   /**
-   * Every workstation drawn with a screen the in-world monitor lights: its
-   * seat's or placement's ID -> the state last shown, "idle" (the style's
-   * dark screen) or "in_use" (its glow).
+   * Every workstation drawn with a screen the in-world monitor lights
+   * (StationMonitor): its seat's or placement's ID -> {state, feed, pulse}
+   * as last shown. `state` is "idle" (the style's dark screen), "in_use"
+   * (its glow) or "live" (`feed`, a texture of the station computer); a
+   * `pulse` from 0 to 1 brightens it while the station's chat works.
    */
-  screens = new Map<string, string>();
+  screens = new Map<string, ScreenShown>();
 
   // ---- Vehicles and their riders ----
 
@@ -357,24 +408,47 @@ export class StylePack extends Group {
 
   /** Records the screen drawn for workstation `id`, idle, for the monitor. */
   addScreen(id: string): void {
-    this.screens.set(id, "idle");
+    this.screens.set(id, { state: "idle", feed: null, pulse: 0.0 });
   }
 
   /**
-   * Shows workstation `id`'s screen as `state` ("idle" or "in_use");
-   * nothing for a desk drawn without a screen, and nothing drawn again when
-   * nothing changed.
+   * Shows workstation `id`'s screen as `state`, with `feed` when live and
+   * `pulse`; nothing for a desk drawn without a screen, and nothing drawn
+   * again when nothing changed.
    */
-  showScreen(id: string, state: string): void {
-    if (!this.screens.has(id) || this.screens.get(id) === state) {
+  showScreen(id: string, state: string, feed: Texture | null = null, pulse = 0.0): void {
+    const was = this.screens.get(id);
+    if (was === undefined) {
       return;
     }
-    this.screens.set(id, state);
-    this.drawScreen(id, state);
+    const shown: ScreenShown = { state, feed: state === "live" ? feed : null, pulse };
+    if (shown.state === was.state && shown.feed === was.feed && shown.pulse === was.pulse) {
+      return;
+    }
+    this.screens.set(id, shown);
+    this.drawScreen(id, shown);
   }
 
   /** Draws what showScreen recorded for `id`; the pack's own. */
-  protected drawScreen(_id: string, _state: string): void {}
+  protected drawScreen(_id: string, _shown: ScreenShown): void {}
+
+  /**
+   * The size of the feed workstation `id`'s screen shows, in pixels; zero
+   * where it can show none (no screen, or a face the view never sees).
+   */
+  screenFeedSize(_id: string): Vec2 {
+    return new Vec2(0, 0);
+  }
+
+  /** Where workstation `id`'s screen stands on the ground, metres; null for a desk drawn with none. */
+  screenPoint(_id: string): Vec2 | null {
+    return null;
+  }
+
+  /** What the pack lights over workstation `id`'s screen, or null. */
+  screenOverlay(_id: string): Object3D | null {
+    return null;
+  }
 
   /**
    * The walkable grid the layout carries (see NavQuery.fromLayout), for
@@ -467,7 +541,7 @@ export class StylePack extends Group {
    * The clumps the pack drew on soft ground, as SoftContacts.bind takes
    * them; packs that draw any say.
    */
-  softInstances(): { multimesh: Object3D; reach: number }[] {
+  softInstances(): ({ multimesh: Object3D; reach: number } | SpriteSoftSet)[] {
     return [];
   }
 
@@ -587,7 +661,7 @@ export class StylePack extends Group {
    * first person the eye turns to face the desk; a pack with no camera to
    * move (the 2D styles) keeps its view and returns null.
    */
-  settleView(_chairCm: Vec2, facing: number): Dict | null {
+  settleView(_chairCm: Vec2, facing: number): unknown {
     if (this.fpv === null) {
       return null;
     }
@@ -598,9 +672,10 @@ export class StylePack extends Group {
   }
 
   /** Puts back the view `settleView` saved. */
-  restoreView(saved: Dict | null): void {
-    if (saved !== null && "fpv" in saved && this.fpv !== null) {
-      this.fpv.look(saved.fpv[0] - this.fpv.yaw, saved.fpv[1] - this.fpv.pitch);
+  restoreView(saved: unknown): void {
+    const was = saved as Dict | null;
+    if (was !== null && typeof was === "object" && "fpv" in was && this.fpv !== null) {
+      this.fpv.look(was.fpv[0] - this.fpv.yaw, was.fpv[1] - this.fpv.pitch);
     }
   }
 
@@ -669,6 +744,65 @@ export class StylePack extends Group {
     return screenDir.normalized();
   }
 
+  // ---- The map's base picture ----
+
+  /** A request's answer: the district from straight above, its picture the pack's to keep. */
+  readonly mapReady = new Signal<[MapPicture]>();
+  /** The renderer the page draws with, for a pack that draws its map picture (given by the host as it asks); null without a page. */
+  renderer: WebGLRenderer | null = null;
+
+  /** The size of the plain picture asked for and not yet given, or null. */
+  private plainMapAsked: Vec2 | null = null;
+
+  /**
+   * Draws the district from straight above, north up, over `extentM`
+   * (metres, x east and y south) at `sizePx` pixels, and emits `mapReady`
+   * with it. Requests made before the answer share one answer, drawn as the
+   * latest asks. By default the picture is plain: the style's
+   * `map.letterbox` colour all over, a moment later, as a drawn one would
+   * come.
+   */
+  requestMap(_extentM: Rect2, sizePx: Vec2): void {
+    if (this.plainMapAsked === null) {
+      callDeferred(() => this.answerPlainMap());
+    }
+    this.plainMapAsked = sizePx;
+  }
+
+  private answerPlainMap(): void {
+    const sizePx = this.plainMapAsked ?? new Vec2(1, 1);
+    this.plainMapAsked = null;
+    this.mapReady.emit(plainPicture(Math.max(sizePx.x, 1), Math.max(sizePx.y, 1), String(this.style.map?.letterbox ?? MAP_LETTERBOX)));
+  }
+
+  /** The time of day the map is drawn at: the style's `map.minutes`, else noon. */
+  mapMinutes(): number {
+    return Math.trunc(Number(this.style.map?.minutes ?? 720));
+  }
+
+  /**
+   * How much brighter the map is drawn than the world is shown: the style's
+   * `map.exposure`, else 1. A 3D pack scales its tone mapping's exposure by
+   * it for the one frame the picture is drawn.
+   */
+  mapExposure(): number {
+    return Number(this.style.map?.exposure ?? 1.0);
+  }
+
+  /**
+   * Marks `picture` as a stand-in: one given when nothing could be drawn
+   * (no renderer, or it gave back no picture), which the host does not
+   * keep, so the next opening asks again.
+   */
+  static standIn(picture: MapPicture): MapPicture {
+    picture.standIn = true;
+    return picture;
+  }
+
+  static isStandIn(picture: MapPicture | null): boolean {
+    return picture !== null && picture.standIn;
+  }
+
   // ---- The soft reticle: what A would act on (overhead views) ----
 
   /** The reticle node while one has been shown, and where it stands (cm). */
@@ -690,7 +824,12 @@ export class StylePack extends Group {
     }
     this.reticleAt = posCm;
     const at = posCm.div(100.0);
-    this.reticle.position.set(at.x, 0.0, at.y);
+    const flat = this.iso(at.x, at.y);
+    if (flat !== null) {
+      this.reticle.position.set(flat.x, flat.y, 0.0);
+    } else {
+      this.reticle.position.set(at.x, 0.0, at.y);
+    }
     this.reticle.visible = true;
   }
 
@@ -700,6 +839,14 @@ export class StylePack extends Group {
 
   reticleScreenPos(): Vec2 | null {
     return this.reticle !== null && this.reticle.visible ? this.screenAt(this.reticleAt) : null;
+  }
+
+  /**
+   * A 2D pack's ground projection: where ground point (`xM`, `zM`, metres)
+   * is in its occupant layer, in pixels; null in 3D (StylePack._iso).
+   */
+  iso(_xM: number, _zM: number): Vec2 | null {
+    return null;
   }
 
   /** A soft white ring (3D); a pack may draw its own, and a 2D pack does. */
@@ -1027,6 +1174,98 @@ export class StylePack extends Group {
     return "";
   }
 
+  // ---- Displays' surfaces ----
+
+  /**
+   * The displays' surfaces by placement ID (see Surfaces.ofLayout), each
+   * with its `panel` ({} when unbound), the `level` it shows and the `node`
+   * the pack drew it with (null for a pack that draws none).
+   */
+  surfaces = new Map<string, Dict>();
+
+  /**
+   * Draws each display's surface (`list`, see Surfaces.ofLayout, with
+   * panels): packs implement makeSurface and showSurface. Each starts at no
+   * level; updateSurfaces sets it.
+   */
+  setSurfaces(list: readonly Dict[]): void {
+    for (const s of list) {
+      const entry: Dict = { ...s };
+      entry.level = "";
+      entry.node = null;
+      this.surfaces.set(entry.id, entry);
+      entry.node = this.makeSurface(entry);
+    }
+  }
+
+  /**
+   * The display in focus: the one the player targets (updateSurfaces'
+   * `targetId`), else the nearest within Interact.OVERHEAD_REACH_M of
+   * someone; "" for none. A pack with little room for text (pixel art)
+   * draws more for it than for the rest.
+   */
+  surfaceFocus = "";
+
+  /**
+   * Sets each surface's level of detail for someone at `focusCm` (ground
+   * cm; null for no one, when every surface is far), with the overlay open
+   * on `openId` ("" for none) and the player targeting `targetId` (""
+   * for nothing, or something not a display), and the display in focus
+   * (surfaceFocus). A surface is drawn again only when its level or the
+   * focus changes, so this is cheap to call every frame.
+   */
+  updateSurfaces(focusCm: Vec2 | null, openId = "", targetId = ""): void {
+    let focus = "";
+    let nearest = OVERHEAD_REACH_M;
+    for (const [id, s] of this.surfaces) {
+      const distance = focusCm === null ? Infinity : focusCm.sub(s.pos as Vec2).length() / 100.0;
+      if (distance <= nearest) {
+        nearest = distance;
+        focus = id;
+      }
+      const now = Surfaces.level(distance, id === openId);
+      if (now !== s.level) {
+        s.level = now;
+        this.showSurface(id, now);
+      }
+    }
+    if (this.surfaces.has(targetId)) {
+      focus = targetId;
+    }
+    if (focus !== this.surfaceFocus) {
+      const was = this.surfaceFocus;
+      this.surfaceFocus = focus;
+      for (const id of [was, focus]) {
+        const s = this.surfaces.get(id);
+        if (s !== undefined && s.level !== "") {
+          this.showSurface(id, s.level);
+        }
+      }
+    }
+  }
+
+  /**
+   * The text surface `id` shows now, in the style's `surfaces` block, with
+   * at most `maxLines` headlines when given (a pack whose face has no room
+   * for them all).
+   */
+  surfaceText(id: string, maxLines = -1): string {
+    const s = this.surfaces.get(id);
+    if (s === undefined || s.level === "") {
+      return "";
+    }
+    const most = Math.trunc(Number(this.resolve("surfaces", "near").max_lines ?? 3));
+    return Surfaces.text(s, s.level, maxLines < 0 ? most : Math.min(maxLines, most));
+  }
+
+  /** Draws one display's surface (see setSurfaces); null for a pack that draws none. */
+  makeSurface(_surface: Dict): Object3D | null {
+    return null;
+  }
+
+  /** Shows surface `id` at `level` (Surfaces.FAR, NEAR or OPEN). */
+  showSurface(_id: string, _level: string): void {}
+
   // ---- Shared bookkeeping ----
 
   spawn(view: Dict, pose: string): void {
@@ -1067,6 +1306,19 @@ export class StylePack extends Group {
    * been torn down, so settings made here are not undone by the one going.
    */
   onShown(): void {}
+
+  /**
+   * A shared resource's value before any pack changed it: recorded on the
+   * resource the first time a pack asks, so a pack built while another still
+   * holds the resource changed never takes that change for the original.
+   */
+  static original<T>(res: { userData: Record<string, unknown> }, key: string, current: T): T {
+    const meta = "original_" + key;
+    if (!(meta in res.userData)) {
+      res.userData[meta] = current;
+    }
+    return res.userData[meta] as T;
+  }
 
   /**
    * Drops what a dressed occupant will never show (a pack that builds

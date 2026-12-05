@@ -183,7 +183,7 @@ test("f enters and leaves first person at eye height", async () => {
   arrive(main);
   tap(main, KEY_F);
   frames(main, 0.1);
-  expect(main.firstPerson(), "F: first person").toBe(true);
+  expect(main.host.firstPerson, "F: first person").toBe(true);
   const acted = [0];
   main.router.interact.connect(() => {
     acted[0] += 1;
@@ -204,7 +204,7 @@ test("f enters and leaves first person at eye height", async () => {
   expect(Math.abs((cam as FpvCamera).position.y - FpvCamera.EYE_HEIGHT) < 0.0001, "still at eye height after walking").toBe(true);
   tap(main, KEY_F);
   frames(main, 0.1);
-  expect(!main.firstPerson(), "F again: back overhead").toBe(true);
+  expect(!main.host.firstPerson, "F again: back overhead").toBe(true);
   expect(!(camera(main) instanceof FpvCamera), "the overhead camera is back").toBe(true);
   expect(main.hud.crosshair.hidden, "no crosshair").toBe(true);
 });
@@ -212,7 +212,7 @@ test("f enters and leaves first person at eye height", async () => {
 test("fpv launch option starts in first person", async () => {
   expect(parse(["--fpv"]).fpv, "--fpv").toBe(true);
   const main = await booted(["--crowd=0", "--style=voxel", "--ticks=40", "--fpv"]);
-  expect(main.firstPerson(), "starts in first person once the ticks have run").toBe(true);
+  expect(main.host.firstPerson, "starts in first person once the ticks have run").toBe(true);
 });
 
 test("the avatar body is hidden but casts its shadow", async () => {
@@ -403,16 +403,13 @@ test("a style switch keeps the mouse captured and the view", async () => {
 /**
  * Inside in first person a building stays whole: roof on and every wall
  * standing, whatever the camera rule or the overhead rig would open.
- * Godot keeps the rule in StyleHost.update_cutaway; main.ts keeps it in
- * its own updateCutaway, which calls the host's, and that is what is
- * called here.
  */
 test("in first person a building stays whole around you", async () => {
   const main = await booted(["--crowd=0", "--style=" + STYLE]);
   arrive(main);
   main.toggleFpv();
   const pack = main.host.pack as Pack3D;
-  const updateCutaway = (room: string, selected: string | null): void => (main as unknown as { updateCutaway: (a: string, b: string | null) => void }).updateCutaway(room, selected);
+  const updateCutaway = (room: string, selected: string | null): void => main.host.updateCutaway(room, selected);
   // The eye inside the library, just by its west wall.
   (pack.fpv as FpvCamera).follow(new Vec2(20.0, -2.0));
   updateCutaway("room:reading", null);

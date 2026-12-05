@@ -1,0 +1,262 @@
+/*
+ * The map's layout (map_screen.ts), skinned only through the theme's
+ * custom properties and the colours map_screen.ts sets from the style's
+ * `map` block. Its parts are placed where MapScreen.layout works them out,
+ * as Godot places the controls of map_screen.gd; this sheet gives each its
+ * look: the plates, pins and route over the picture, the legend, the list's
+ * rows, the card and the chips.
+ */
+
+.map-screen {
+  outline: none;
+}
+.ui .map-screen > * {
+  position: absolute;
+}
+.map-heading {
+  /* Named for a reader; Godot's map has no heading on screen. */
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.map-backdrop {
+  inset: 0;
+}
+
+/* ---- The Map tab ---- */
+
+.map-area {
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.map-area:active {
+  cursor: grabbing;
+}
+.map-area > * {
+  position: absolute;
+}
+.map-base {
+  overflow: hidden;
+}
+.map-base-picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.map-base[data-pixel="true"] .map-base-picture {
+  image-rendering: pixelated;
+}
+.map-route {
+  overflow: visible;
+  pointer-events: none;
+}
+.map-layer {
+  inset: 0;
+  pointer-events: none;
+}
+.map-layer > * {
+  position: absolute;
+  pointer-events: auto;
+}
+.map-plate {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 3px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  line-height: 1;
+}
+.map-pin svg {
+  display: block;
+  overflow: visible;
+}
+.map-you {
+  pointer-events: none;
+  transform-origin: 50% 50%;
+}
+.map-compass {
+  pointer-events: none;
+  overflow: visible;
+}
+.map-scale-bar {
+  box-sizing: border-box;
+  padding: 8px;
+  pointer-events: none;
+  line-height: 1;
+}
+.map-scale-bar::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  width: var(--length, 100px);
+  height: 9px;
+  box-sizing: border-box;
+  border: solid currentColor;
+  border-width: 0 2px 3px 2px;
+}
+
+/* ---- The tabs and the legend ---- */
+
+.map-tabs {
+  max-width: none;
+}
+.map-legend {
+  display: flex;
+  gap: 8px;
+}
+.ui .map-legend-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px;
+  background: var(--fill);
+  border-style: solid;
+  white-space: nowrap;
+}
+.ui .map-legend-button:hover {
+  background: var(--fill-hover);
+}
+.ui[data-button="nine"] .map-legend-button::before {
+  content: none !important;
+}
+.map-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+/* ---- The List tab ---- */
+
+.map-list.panel {
+  padding: 16px;
+  gap: 12px;
+  box-sizing: border-box;
+}
+.ui .map-search {
+  flex: 0 0 auto;
+  padding: 0 12px;
+}
+.ui .map-search::placeholder {
+  color: var(--ui-ink-muted);
+  opacity: 0.6;
+}
+.map-no-match {
+  text-align: center;
+}
+.map-rows-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.map-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.map-row {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  line-height: normal;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-panel-edge);
+  border-radius: var(--row-radius, 0px);
+  color: var(--ui-ink);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map-row:hover {
+  background: var(--row-hover);
+}
+.map-row.pressed {
+  background: var(--ui-accent);
+  border: 2px solid var(--ui-focus);
+  color: var(--ui-accent-ink);
+}
+.map-row-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.map-row-plate {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  background: var(--ui-panel);
+  border-radius: var(--row-plate-radius, 0px);
+}
+
+/* ---- The card ---- */
+
+.map-card.panel {
+  padding: 16px;
+  gap: 8px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.map-card[data-shown="false"] {
+  visibility: hidden;
+}
+.ui .map-card-line {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  line-height: normal;
+}
+.map-card-kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.map-card .map-go {
+  align-self: flex-start;
+}
+
+/* ---- The chips ---- */
+
+.map-hints-chip.panel {
+  padding: 6px 14px;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.map-hints {
+  margin: 0;
+  text-align: center;
+  white-space: pre;
+}
+.map-notice-chip.panel {
+  padding: 8px 16px;
+  pointer-events: none;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.map-notice {
+  margin: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

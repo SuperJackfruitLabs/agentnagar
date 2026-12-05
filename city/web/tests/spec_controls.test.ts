@@ -183,7 +183,7 @@ test("in first person you see the name of whoever you look at", async () => {
 
 test("camera fpv starts in first person", async () => {
   const main = await booted(["--crowd=0", "--style=voxel", "--ticks=40", "--camera=fpv"]);
-  expect(main.firstPerson(), "--camera=fpv").toBe(true);
+  expect(main.host.firstPerson, "--camera=fpv").toBe(true);
 });
 
 test("esc in first person frees the mouse and backspace cancels the walk", async () => {
@@ -222,6 +222,6 @@ test("a camera preset leaves first person", async () => {
   main.router.handle(key(KEY_T));
   main.router.handle(key(KEY_T, false));
   frames(main, 0.1);
-  expect(!main.firstPerson(), "T leaves first person").toBe(true);
+  expect(!main.host.firstPerson, "T leaves first person").toBe(true);
   expect(main.host.cameraPreset, "for the top-down view").toBe("topdown");
 });

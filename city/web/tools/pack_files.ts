@@ -13,7 +13,11 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packFiles } from "../src/styles/pack_files.ts";
+import * as Anime from "../src/styles/anime_cel/pieces.ts";
+import * as Lit from "../src/styles/lit/pieces.ts";
+import * as Lowpoly from "../src/styles/lowpoly_tropical/pieces.ts";
 import { KIT_PREFIX, PIECES } from "../src/styles/voxel/pieces.ts";
+import { pixelFiles } from "../src/styles/pixel_art/files.ts";
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const CITY = resolve(web, "..");
@@ -25,6 +29,15 @@ export const CITY = resolve(web, "..");
  */
 export const PACKS: Record<string, { prefix: string; pieces: readonly string[] }> = {
   voxel: { prefix: KIT_PREFIX, pieces: PIECES },
+  lowpoly_tropical: { prefix: Lowpoly.KIT_PREFIX, pieces: Lowpoly.PIECES },
+  anime_cel: { prefix: Anime.KIT_PREFIX, pieces: Anime.PIECES },
+  solarpunk: { prefix: Lit.KIT_PREFIX, pieces: Lit.PIECES },
+  neon_noir: { prefix: Lit.KIT_PREFIX, pieces: Lit.PIECES },
+};
+
+/** The 2D packs this build has, by folder name, and how each lists its files (the pack's own assetPaths). */
+export const PACKS_2D: Record<string, (style: Record<string, any>) => string[]> = {
+  pixel_art: pixelFiles,
 };
 
 /** Where each address the page asks under is read from. */
@@ -32,7 +45,9 @@ export const ROOTS: Record<string, string> = {
   styles: join(CITY, "godot", "styles"),
   fixtures: join(CITY, "fixtures"),
   glyphs: join(CITY, "godot", "core", "ui", "glyphs"),
+  map: join(CITY, "godot", "core", "map", "icons"),
   wasm: join(web, "wasm"),
+  sample_station: join(CITY, "godot", "sample_station"),
 };
 
 /** The file types the page may be served from those folders. */
@@ -46,13 +61,38 @@ export const SERVED: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".wasm": "application/wasm",
+  ".cast": "text/plain; charset=utf-8",
+  ".patch": "text/plain; charset=utf-8",
+  ".toml": "text/plain; charset=utf-8",
+  ".rs": "text/plain; charset=utf-8",
 };
+
+/**
+ * The sample station's recording (core/station/sample_source.ts's
+ * RECORDING_FILES, which a test holds this to): the station computer reads
+ * it the first time a computer opens, with every workspace file its
+ * `files.json` lists. Not its `tools/` or `README.md`.
+ */
+export const RECORDING_FILES = ["station.json", "health.json", "files.json", "changeset.json", "diff.patch", "logs.txt", "terminal.cast", "chat.json", "work.json"];
+
+/** The workspace files the recording's `files.json` lists, by their paths under `files/`. */
+export function recordingWorkspace(): string[] {
+  const listings = JSON.parse(readFileSync(join(ROOTS.sample_station, "files.json"), "utf8")) as Record<string, { path: string; type: string }[]>;
+  return Object.values(listings)
+    .flat()
+    .filter((e) => e.type === "file")
+    .map((e) => `files/${e.path}`)
+    .sort();
+}
 
 /**
  * The weather glyphs the HUD shows, and the controller's buttons the
  * prompt and hints show (core/ui/input_glyphs.ts).
  */
 export const GLYPHS = ["sun.svg", "moon.svg", "rain.svg", ...["a", "b", "x", "y", "back", "start", "ls", "rs", "lb", "rb", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "lt", "rt", "dpad"].map((g) => `${g}.svg`)];
+
+/** The map's four category icons and "you are here" (core/map/map_screen.ts), fetched as the map opens. */
+export const MAP_ICONS = ["workshop.svg", "library.svg", "transit.svg", "park.svg", "you.svg"];
 
 /** A font resource of a style's `ui` block as a path under the styles folder. */
 function underStyles(res: unknown): string | null {
@@ -68,10 +108,14 @@ export function siteFiles(): [string, string][] {
   const add = (root: string, path: string): void => {
     out.set(`${root}/${path}`, join(ROOTS[root], path));
   };
-  for (const [dir, pack] of Object.entries(PACKS)) {
+  const listed: [string, (style: Record<string, any>) => string[]][] = [
+    ...Object.entries(PACKS).map(([dir, pack]): [string, (style: Record<string, any>) => string[]] => [dir, (style) => packFiles(style, pack.prefix, pack.pieces)]),
+    ...Object.entries(PACKS_2D),
+  ];
+  for (const [dir, files] of listed) {
     const style = JSON.parse(readFileSync(join(ROOTS.styles, dir, "style.json"), "utf8"));
     add("styles", `${dir}/style.json`);
-    for (const path of packFiles(style, pack.prefix, pack.pieces)) {
+    for (const path of files(style)) {
       add("styles", `${dir}/${path}`);
     }
     // The interface fonts: each font resource, the font file it names, and
@@ -116,6 +160,12 @@ export function siteFiles(): [string, string][] {
   for (const glyph of GLYPHS) {
     add("glyphs", glyph);
   }
+  for (const icon of MAP_ICONS) {
+    add("map", icon);
+  }
   add("wasm", "city_web.wasm");
+  for (const name of [...RECORDING_FILES, ...recordingWorkspace()]) {
+    add("sample_station", name);
+  }
   return [...out].sort((a, b) => (a[0] < b[0] ? -1 : 1));
 }

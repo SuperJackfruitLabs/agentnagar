@@ -451,7 +451,7 @@ test("first person aboard sits at a window and the view follows the tram overhea
   main.router.handle(key(70));
   main.router.handle(key(70, false));
   frames(main, 0.05);
-  expect(main.firstPerson(), "F: first person aboard").toBe(true);
+  expect(main.host.firstPerson, "F: first person aboard").toBe(true);
   const pack = main.host.pack as StylePack;
   const cam = pack.activeCamera() as FpvCamera;
   expect(cam instanceof FpvCamera && cam.seated, "the first-person camera, seated").toBe(true);
@@ -507,7 +507,7 @@ test("first person aboard sits at a window and the view follows the tram overhea
   main.router.handle(key(70));
   main.router.handle(key(70, false));
   frames(main, 0.05);
-  expect(!main.firstPerson() && main.player.aboard, "overhead, still aboard").toBe(true);
+  expect(!main.host.firstPerson && main.player.aboard, "overhead, still aboard").toBe(true);
   // Godot's overhead view (low-poly tropical's) leaves the tram near the
   // edge of the middle of the screen; the voxel style's diagonal leaves it
   // nearer the centre, so the view starts to follow a second later. The
@@ -668,7 +668,7 @@ test("waiting in first person a does nothing", async () => {
   expect(main.player.waiting, "waiting").toBe(true);
   main.toggleFpv();
   frames(main, 0.05);
-  expect(main.firstPerson(), "first person").toBe(true);
+  expect(main.host.firstPerson, "first person").toBe(true);
   expect(String(main.interaction.fpvTarget().type), "the crosshair rests on the ground ahead").toBe("ground");
   expect(prompt(main).startsWith("Waiting — tram in "), "the prompt still says waiting: " + prompt(main)).toBe(true);
   press(main, false);

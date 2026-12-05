@@ -1,31 +1,27 @@
 // @vitest-environment happy-dom
-// Follows city/godot/tests/test_panels.gd, for what this build has to hold
-// of it: what a name tag says of someone using a thing, and the player's
-// reading and inspecting in play. The rest of that file is about the
-// displays' panels (the overlay, the surfaces at three distances, the map's
-// list), which come with W5; evidence/w1-tests.md lists each.
-//
-// The overlay (PanelScreen) is not in this build: where Godot pushes it,
-// main.ts calls Main.onReadBegan, which notifies on the HUD and, for a
-// read, sets `main.readingShown` until the reading ends. The two tests of
-// the player below are held to that where Godot holds them to the screen;
-// what only the screen does (taking the world's input, its text, closing
-// it by B or Esc) is not held, and each place says so.
+// Follows city/godot/tests/test_panels.gd: what a name tag says of someone
+// using a thing, and the player's reading and inspecting in play with the
+// overlay (PanelScreen). Godot's fixture pack and low-poly are voxel here.
+// The rest of that file (the overlay's panel types, the surfaces at three
+// distances, the map's list) is the displays' phase's (W5).
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { CityWorld } from "../src/core/city_world";
 import type { Dict } from "../src/core/gd";
 import type { Vec2 } from "../src/core/gd";
 import type { InputEvent } from "../src/core/input_router";
-import { InputMap, KEY } from "../src/core/input_router";
+import { InputMap, JOY, KEY } from "../src/core/input_router";
 import type { Interact } from "../src/core/interact";
 import type { NavQuery } from "../src/core/nav_query";
 import type { PlayerWorld } from "../src/core/player";
+import { PanelScreen } from "../src/core/ui/panel_screen";
 import { RebindScreen } from "../src/core/ui/screens/rebind";
 import { StylePack } from "../src/styles/style_pack";
 import { OFFER_AFTER_S } from "../src/main";
 import type { Main } from "../src/main";
-import { bootedMainInPage } from "./suite";
+import { DISTRICT, bootedMainInPage } from "./suite";
 
 const NOTICEBOARD = "placement:square-noticeboard";
 
@@ -51,6 +47,11 @@ async function booted(): Promise<Main> {
   RebindScreen.forgetDefaults();
   const main = await bootedMainInPage(["--crowd=0", "--style=voxel"], { forTool: true });
   expect(!main.hud.errorShown(), "booted").toBe(true);
+  // The district's sample panels, read beside its manifest as the page's
+  // boot reads them (Godot's set_fixture_dir).
+  for (const name of ["panels/guild-hall.json", "panels/library-shelves.json", "panels/square-notices.json"]) {
+    (main.driver.world as CityWorld).setFixtureFile(name, readFileSync(join(DISTRICT, name), "utf8"));
+  }
   return main;
 }
 
@@ -210,13 +211,6 @@ class Recorder implements PlayerWorld {
  * Review Focus 4: the noticeboard's overlay is open over the Square's
  * platform while a tram arrives. B or Esc leaves it: the world takes input
  * again, the prompt is the tram's, and A boards.
- *
- * Held here without the overlay: inspecting the noticeboard on the
- * platform names it on the HUD and keeps no reading open, and once a tram
- * stands at the platform with its doors open the prompt is the tram's and
- * A boards. Not held: that the overlay takes the world's input, its card's
- * text, and that B or Esc close it without opening the game menu (with no
- * overlay open, Esc opens the menu).
  */
 test("leaving the overlay while a tram arrives gives the world back", async () => {
   const main = await booted();
@@ -226,17 +220,31 @@ test("leaving the overlay while a tram arrives gives the world back", async () =
   const board: Dict = it.candidateOf(thing(main, NOTICEBOARD), 0);
   expect(it.verbs(board), "the noticeboard's verbs").toEqual(["Read", "Inspect"]);
   main.interaction.act(board, 1);
-  const card = main.hud.notices.at(-1)?.text ?? "";
-  expect(card.includes("Inspecting noticeboard"), "inspected: what it is: " + card).toBe(true);
-  expect(main.readingShown, "inspected, not read").toBe("");
+  const open = main.stack.top();
+  expect(open instanceof PanelScreen, "its overlay is open").toBe(true);
+  const card = open instanceof PanelScreen ? open.text() : "";
+  expect(card.includes("Noticeboard") && card.includes("from the sample source") && !card.includes("v0.0.3"), "inspected: what it is and its source, not its notices: " + card).toBe(true);
+  expect(!main.router.worldEnabled, "the world takes no input").toBe(true);
   const at = main.trams.platform((main.nav as NavQuery).roomAt(main.player.cell));
   expect(at !== null, "a platform").toBe(true);
   const arrived = (): boolean => at !== null && Object.keys(main.trams.standingOpen(at.line, at.stop, at.direction)).length > 0;
   expect(until(main, arrived, 200), "a tram arrives with its doors open").toBe(true);
-  frames(main, 0.05);
-  expect(main.stack.top(), "in play").toBe(main.hud);
-  expect(main.router.worldEnabled, "the world takes input").toBe(true);
-  expect(prompt(main), "the tram's prompt").toBe("Board");
+  expect(main.stack.top() instanceof PanelScreen, "behind the overlay").toBe(true);
+  const closers: [string, InputEvent][] = [
+    ["Escape", key(KEY.ESCAPE)],
+    ["B", { type: "joy_button", device: 0, button: JOY.B, pressed: true }],
+  ];
+  for (const [name, close] of closers) {
+    if (!(main.stack.top() instanceof PanelScreen)) {
+      main.interaction.act(board, 1);
+    }
+    send(main, close);
+    frames(main, 0.05);
+    expect(main.stack.top(), `${name}: back in play`).toBe(main.hud);
+    expect(main.router.worldEnabled, `${name}: the world takes input`).toBe(true);
+    expect(prompt(main), `${name}: the tram's prompt`).toBe("Board");
+    expect(main.menu === null || !main.stack.screens.includes(main.menu), `${name}: and no game menu opened`).toBe(true);
+  }
   send(main, key(KEY.SPACE));
   expect(until(main, () => main.player.aboard, 10), "A boards").toBe(true);
 });
@@ -244,9 +252,7 @@ test("leaving the overlay while a tram arrives gives the world back", async () =
 /**
  * Read sends the Use; the overlay opens only once the core has the player
  * reading. A read refused never opens it, and it closes when the reading
- * ends. Held to `main.readingShown` (Main.onReadBegan); the overlay's
- * text is not. Where Godot's B leaves the overlay with the reading going
- * on, the reading's handle is closed here, as the overlay would be.
+ * ends.
  */
 test("the overlay opens once the core has the player reading", async () => {
   const main = await booted();
@@ -259,13 +265,15 @@ test("the overlay opens once the core has the player reading", async () => {
   const board: Dict = it.candidateOf(thing(main, NOTICEBOARD), 0);
   main.interaction.act(board, 0);
   expect(sent.map((c) => c.type), "at the board: the Use alone").toEqual(["Use"]);
-  expect(main.readingShown, "no overlay before the core says so").toBe("");
-  expect(until(main, () => main.readingShown === NOTICEBOARD, 5), "the overlay opens once reading").toBe(true);
+  expect(main.stack.top(), "no overlay before the core says so").toBe(main.hud);
+  expect(until(main, () => main.stack.top() instanceof PanelScreen, 5), "the overlay opens once reading").toBe(true);
   expect((main.player.view.using ?? {}).capability, "and the core has it reading").toBe("read");
+  const s = main.stack.top() as PanelScreen;
+  expect(s.reading && s.text().includes("v0.0.3"), "the notices, read: " + s.text()).toBe(true);
   // The reading ends (here by StopUsing, as stepping away would): the
   // overlay goes with it.
   main.player.stopUsing();
-  expect(until(main, () => main.readingShown === "", 5), "the overlay closes when the reading ends").toBe(true);
+  expect(until(main, () => main.stack.top() === main.hud, 5), "the overlay closes when the reading ends").toBe(true);
   // Refused: nothing opens.
   recorder.unknown = true;
   main.interaction.act(it.candidateOf(thing(main, NOTICEBOARD), 0), 0);
@@ -273,18 +281,18 @@ test("the overlay opens once the core has the player reading", async () => {
     tick(main);
   }
   expect(sent[sent.length - 1].type, "the Use was sent").toBe("Use");
-  expect(main.readingShown, "a refused read opens nothing").toBe("");
+  expect(main.stack.top(), "a refused read opens nothing").toBe(main.hud);
   expect(main.interaction.awaitingRead(), "and waits for nothing").toBe("");
   // Read again while reading: the overlay opens with nothing sent.
   recorder.unknown = false;
   main.interaction.act(it.candidateOf(thing(main, NOTICEBOARD), 0), 0);
-  expect(until(main, () => main.readingShown === NOTICEBOARD, 5), "reading again").toBe(true);
-  main.interaction.panel?.close();
+  expect(until(main, () => main.stack.top() instanceof PanelScreen, 5), "reading again").toBe(true);
+  main.stack.back();
   frames(main, 0.05);
   sent.length = 0;
   const reading: Dict = main.interaction.currentTarget();
   expect(it.verbs(reading), "reading, B left the overlay, not the reading").toEqual(["Stop reading", "Read", "Inspect"]);
   main.interaction.act(reading, 1);
   expect(sent, "Read reopens the overlay with nothing sent").toEqual([]);
-  expect(main.readingShown, "and it opens at once").toBe(NOTICEBOARD);
+  expect(main.stack.top() instanceof PanelScreen, "and it opens at once").toBe(true);
 });

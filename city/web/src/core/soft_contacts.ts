@@ -18,8 +18,8 @@
 // A clump comes to rest within SETTLE_S of its last contact. Updating
 // allocates nothing: the hash and the clumps' state are made at bind.
 //
-// The pixel-art pack's clumps (sprites that play three rustle frames) come
-// with that pack, in a later phase; `rustleFrame` is here for it.
+// A pixel-art clump (a sprite) plays its three rustle frames instead:
+// pushed over while touched, swinging back, then at rest.
 
 import type { InstancedBufferAttribute, Matrix4, Object3D } from "three";
 import * as CityGeometry from "./city_geometry";
@@ -132,6 +132,19 @@ export interface SoftSet {
   reach: number;
 }
 
+/**
+ * A pixel-art pack's clumps of one meadow (StylePack.softInstances): its
+ * sprites, their roots (metres), its placement ID, how far they reach, and
+ * how one is shown at a rustle frame.
+ */
+export interface SpriteSoftSet {
+  sprites: readonly unknown[];
+  points: readonly Vec2[];
+  id: string;
+  reach: number;
+  rustle: (sprite: unknown, frame: number) => void;
+}
+
 export class SoftContacts {
   static readonly REACH_M = REACH_M;
   static readonly BODY_RADIUS_M = BODY_RADIUS_M;
@@ -187,6 +200,16 @@ export class SoftContacts {
   private customs: (InstancedBufferAttribute | null)[] = [];
   /** The clock at the last contact; nothing moves once SETTLE_S has passed. */
   private lastContact = -Infinity;
+  /** The bound sets, and for each whether it draws sprites. */
+  private sets: readonly (SoftSet | SpriteSoftSet)[] = [];
+  private spriteSet: boolean[] = [];
+  /**
+   * The sprites rustling now (indices of clumps, the first rustlingCount),
+   * and the frame each clump shows.
+   */
+  private rustling = new Int32Array(0);
+  private rustlingCount = 0;
+  private frameShown = new Uint8Array(0);
 
   /**
    * The layout's soft ground, from its placements and the catalogue: each
@@ -236,9 +259,21 @@ export class SoftContacts {
    * clumps of soft placements, rooted in their soft shapes, are kept.
    * Builds each district's hash.
    */
-  bind(sets: readonly SoftSet[]): void {
+  bind(sets: readonly (SoftSet | SpriteSoftSet)[]): void {
+    this.sets = [...sets];
     for (let s = 0; s < sets.length; s++) {
-      const node = sets[s].multimesh;
+      const set = sets[s];
+      if (!("multimesh" in set)) {
+        // A pixel-art meadow's clumps, each shown its rustle frame by the set.
+        for (let k = 0; k < set.points.length; k++) {
+          this.add(s, k, set.id, set.points[k], set.reach, 1, 0);
+        }
+        this.spriteSet.push(true);
+        this.customs.push(null);
+        continue;
+      }
+      this.spriteSet.push(false);
+      const node = set.multimesh;
       const xforms: Matrix4[] = node.userData.instanceXforms ?? [];
       const ids: string[] = node.userData.placementIds ?? [];
       for (let k = 0; k < Math.min(xforms.length, ids.length); k++) {
@@ -249,6 +284,8 @@ export class SoftContacts {
       this.customs.push((node.userData.custom as InstancedBufferAttribute | undefined) ?? null);
     }
     const n = this.x.length;
+    this.rustling = new Int32Array(n);
+    this.frameShown = new Uint8Array(n);
     this.strength = new Float32Array(n);
     this.startLean = new Float32Array(n);
     this.dirX = new Float32Array(n);
@@ -398,6 +435,7 @@ export class SoftContacts {
         }
       }
     }
+    this.advanceRustles();
     if (wrapped || this.clock - this.lastContact <= SETTLE_S + delta) {
       this.shaderNow = this.clock;
       sway.citySwayNow.value = this.clock;
@@ -418,7 +456,7 @@ export class SoftContacts {
     this.lastContact -= CLOCK_WRAP_S;
     for (let i = 0; i < this.x.length; i++) {
       this.touched[i] -= CLOCK_WRAP_S;
-      if (!Number.isFinite(this.touched[i])) {
+      if (this.spriteSet[this.set[i]] || !Number.isFinite(this.touched[i])) {
         continue;
       }
       if (this.clock - this.touched[i] >= SPRING_END_S) {
@@ -518,8 +556,41 @@ export class SoftContacts {
     this.touched[i] = this.clock - into;
     this.pushedOn[i] = this.frames;
     this.lastContact = this.clock;
+    if (this.spriteSet[this.set[i]]) {
+      if (this.frameShown[i] === 0) {
+        this.rustling[this.rustlingCount] = i;
+        this.rustlingCount += 1;
+      }
+      this.showFrame(i, 1);
+      return;
+    }
     const px = dx * strength;
     const pz = dz * strength;
     this.write(i, [px * this.cos[i] - pz * this.sin[i], px * this.sin[i] + pz * this.cos[i], start, this.clock - into]);
+  }
+
+  /** Moves each rustling sprite on to the frame its last contact's age gives; one at rest leaves the list. */
+  private advanceRustles(): void {
+    let k = 0;
+    while (k < this.rustlingCount) {
+      const i = this.rustling[k];
+      const frame = rustleFrame(this.clock - this.touched[i]);
+      this.showFrame(i, frame);
+      if (frame === 0) {
+        this.rustlingCount -= 1;
+        this.rustling[k] = this.rustling[this.rustlingCount];
+      } else {
+        k += 1;
+      }
+    }
+  }
+
+  private showFrame(i: number, frame: number): void {
+    if (this.frameShown[i] === frame) {
+      return;
+    }
+    this.frameShown[i] = frame;
+    const set = this.sets[this.set[i]] as SpriteSoftSet;
+    set.rustle(set.sprites[this.index[i]], frame);
   }
 }

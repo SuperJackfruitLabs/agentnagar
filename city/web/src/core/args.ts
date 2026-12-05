@@ -168,7 +168,8 @@ export function unknown(args: readonly string[]): string[] {
 
 /**
  * What of `args` this phase of the web client parses but does not act on
- * yet, each as a line to show: the map comes in a later phase, and
+ * yet, each as a line to show: `capture` is the capture tool's work in a
+ * browser.
  * `capture` is the capture tool's work in a browser.
  */
 export function notSupported(args: readonly string[], styles: readonly string[]): string[] {
@@ -182,10 +183,6 @@ export function notSupported(args: readonly string[], styles: readonly string[])
     switch (name) {
       case "capture":
         out.push("capture: not a browser option; the capture tool drives the page (tools/capture.mjs)");
-        break;
-      case "map":
-      case "place":
-        out.push(`${name}: the map is not in this build yet`);
         break;
       case "style":
         if (value !== "" && !styles.includes(value)) {

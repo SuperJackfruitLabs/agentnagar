@@ -12,20 +12,23 @@
 // the same one step it is in Godot.
 //
 // Not carried over yet: first person and the look settings' first-person
-// half (W3), the displays' surfaces and the map's picture (W5).
+// half (W3).
 
 import { Group } from "three";
+import type { WebGLRenderer } from "three";
 import { Assets } from "./assets";
 import * as CityGeometry from "./city_geometry";
 import type { Facility } from "./cutaway";
 import { CutawayRule, facilitiesOf } from "./cutaway";
 import type { Dict } from "./gd";
-import { Vec2, clampf, fposmod, hashString, moveToward, radToDeg } from "./gd";
+import { Rect2, Vec2, clampf, fposmod, hashString, moveToward, radToDeg } from "./gd";
 import type { Motion } from "./motion";
 import { point } from "./motion";
 import type { SceneModel } from "./scene_model";
 import { SoftContacts } from "./soft_contacts";
-import { StylePack, WALK_CM_S } from "../styles/style_pack";
+import { StylePack, WALK_CM_S, callDeferred } from "../styles/style_pack";
+import type { MapPicture } from "../styles/style_pack";
+import { Signal } from "./ui/screen";
 
 export const DAY_EASE_MAX = 30.0;
 /** How fast shown rain follows the world's, per second. */
@@ -53,6 +56,12 @@ export class StyleHost extends Group {
    * player's prediction shows it rather than from its trail.
    */
   avatarId = "";
+  /** Whether the view is first person; kept across style switches that can show it. */
+  firstPerson = false;
+  /** The first-person view carried across a style switch. */
+  private fpvYaw = 0.0;
+  private fpvPitch = -8.0;
+  private fpvCaptured = false;
   /**
    * The player's Low graphics quality and calm mode, given to every pack
    * activated before it is built and shown (see StylePack).
@@ -72,6 +81,10 @@ export class StyleHost extends Group {
   soft: SoftContacts | null = null;
   /** Where the styles folder is served (a pack's files are under it). */
   stylesUrl = "styles";
+  /** The displays' surfaces with their panels (see Surfaces.ofLayout), given to every pack activated, which draws them. */
+  surfaces: Dict[] = [];
+  /** The renderer the page draws with, handed to the pack shown when it is asked for the map's picture. */
+  renderer: WebGLRenderer | null = null;
 
   private readonly registered = new Map<string, Registered>();
   private facilities = new Map<string, Facility>();
@@ -116,12 +129,14 @@ export class StyleHost extends Group {
 
   /**
    * Reads the style.json of every registered pack. `read` gives a file's
-   * text by its address, or "" (see CityPaths.read).
+   * text by its address, or "" (see CityPaths.read). With `only` (a
+   * registered pack's folder) just that pack's is read: a page asked for
+   * one style fetches no other style's files until another is asked for.
    */
-  async readStyles(read: (url: string) => Promise<string>): Promise<void> {
+  async readStyles(read: (url: string) => Promise<string>, only = ""): Promise<void> {
     await Promise.all(
       [...this.registered].map(async ([dir, r]) => {
-        if (r.style !== null) {
+        if (r.style !== null || (only !== "" && this.registered.has(only) && dir !== only)) {
           return;
         }
         try {
@@ -183,7 +198,7 @@ export class StyleHost extends Group {
     const probe = r.make();
     probe.setup(r.style);
     const paths = probe.assetPaths();
-    await r.assets.preload(paths);
+    await r.assets.preload(paths, probe.rawPictures);
     return r.assets.failed;
   }
 
@@ -234,7 +249,15 @@ export class StyleHost extends Group {
       return this.fail(`${dir} could not build the world`);
     }
     next.buildScenery(manifest.scenery ?? []);
+    next.setSurfaces(this.surfaces);
+    // The avatar's pose is drawn by the client each frame: carry it over.
+    const avatarPose = this.pack !== null ? (this.pack.poses.get(this.avatarId) ?? null) : null;
     if (this.pack !== null) {
+      if (this.pack.fpv !== null) {
+        this.fpvYaw = this.pack.fpv.yaw;
+        this.fpvPitch = this.pack.fpv.pitch;
+        this.fpvCaptured = this.pack.fpv.captured;
+      }
       this.pack.teardown();
       this.remove(this.pack);
     }
@@ -242,6 +265,7 @@ export class StyleHost extends Group {
     this.pack = pack;
     this.packDir = dir;
     this.lastError = "";
+    this.mapKept = null;
     pack.onShown();
     pack.applyLook();
     this.readLines(manifest);
@@ -258,7 +282,7 @@ export class StyleHost extends Group {
     }
     for (const c of model.current()) {
       const view: Dict = c.occupant;
-      pack.spawn(view, c.pose);
+      pack.spawn(view, view.id === this.avatarId && avatarPose !== null ? avatarPose : c.pose);
       this.rest.set(view.id, this.restPose(view, c.pose));
       if ((view.vehicle ?? null) !== null) {
         this.board(view);
@@ -283,12 +307,20 @@ export class StyleHost extends Group {
     if (this.cameraPreset !== "") {
       pack.setCameraPreset(this.cameraPreset);
     }
+    if (this.firstPerson) {
+      this.firstPerson = pack.setFpv(true, this.fpvYaw);
+      if (this.firstPerson && pack.fpv !== null) {
+        pack.fpv.look(0.0, this.fpvPitch - pack.fpv.pitch);
+        pack.fpv.captured = this.fpvCaptured;
+      }
+    }
     return true;
   }
 
   /** Low quality on or off, now and for every pack activated later. */
   setQualityLow(on: boolean): void {
     this.qualityLow = on;
+    this.mapKept = null;
     if (this.pack !== null) {
       this.pack.qualityLow = on;
       this.pack.onShown();
@@ -324,14 +356,25 @@ export class StyleHost extends Group {
     }
   }
 
+  /** First person on (facing `yawDeg`) or off; true while on. */
+  setFpv(on: boolean, yawDeg = 0.0): boolean {
+    this.firstPerson = this.pack !== null && this.pack.setFpv(on, yawDeg);
+    this.applyRoofs();
+    return this.firstPerson;
+  }
+
   setRoofsOn(on: boolean): void {
     this.roofsOn = on;
     this.applyRoofs();
   }
 
   /** Overhead, roofs lift unless C keeps them. */
+  /**
+   * Inside in first person the ceiling is overhead, so roofs stay; overhead
+   * they lift unless C keeps them.
+   */
   private applyRoofs(): void {
-    this.pack?.setKeepRoofs(this.roofsOn);
+    this.pack?.setKeepRoofs(this.roofsOn || this.firstPerson);
   }
 
   /** Opens and closes buildings by the cut-away rule; call once a frame. */
@@ -340,7 +383,9 @@ export class StyleHost extends Group {
     if (pack === null) {
       return;
     }
-    const want = this.cutaway.update(avatarRoom, selectedRoom, pack.cameraGroundPos(), this.openAll, this.facilities);
+    const eye = pack.fpv !== null ? new Vec2(pack.fpv.position.x, pack.fpv.position.z).mul(100.0) : pack.cameraGroundPos();
+    // In first person a building stays whole round you: roof and walls.
+    const want = this.firstPerson && !this.openAll ? new Set<string>() : this.cutaway.update(avatarRoom, selectedRoom, eye, this.openAll, this.facilities);
     for (const id of this.facilities.keys()) {
       const open = want.has(id);
       if (open !== pack.isOpen(id)) {
@@ -352,7 +397,7 @@ export class StyleHost extends Group {
   setAvatar(id: string): void {
     this.avatarId = id;
     if (this.pack !== null) {
-      this.pack.playerId = id;
+      this.pack.setPlayer(id);
     }
   }
 
@@ -613,6 +658,15 @@ export class StyleHost extends Group {
   }
 
   /**
+   * Each display's level of detail, for someone at `focusCm` (ground cm, or
+   * null), with the overlay open on `openId` and the player targeting
+   * `targetId` (see StylePack.updateSurfaces).
+   */
+  updateSurfaces(focusCm: Vec2 | null, openId = "", targetId = ""): void {
+    this.pack?.updateSurfaces(focusCm, openId, targetId);
+  }
+
+  /**
    * Places every walker but the avatar for fraction `t` of the current tick,
    * `rate` ticks a second (0 while paused), walking while shown moving.
    */
@@ -718,6 +772,67 @@ export class StyleHost extends Group {
     if (moving) {
       pack.setStride(id, pace * this.rate);
     }
+  }
+
+  /** The map's base picture from the pack shown, with the folder of the pack that drew it. */
+  readonly mapReady = new Signal<[MapPicture, string]>();
+
+  /**
+   * The last picture the pack shown drew, and what it was asked for, or
+   * null. Kept until another pack is shown (a style switch, or the same
+   * style shown anew) or the quality changes. A stand-in (StylePack.standIn:
+   * nothing could be drawn) is never kept.
+   */
+  private mapKept: { dir: string; extent: Rect2; size: Vec2; picture: MapPicture } | null = null;
+  /** What the waiting request asks for. */
+  private mapWanted: { extent: Rect2; size: Vec2 } | null = null;
+  /** The pack whose answer is listened for, and the listener. */
+  private mapListening: { pack: StylePack; fn: (picture: MapPicture) => void } | null = null;
+
+  /**
+   * Asks the pack shown for the district from straight above (see
+   * StylePack.requestMap); its answer comes as `mapReady`. The pack's
+   * signal is listened to once per request, so a pack switched away never
+   * answers for the one after it. The picture is kept (map spec section 4):
+   * the same extent again, at the size it was drawn at or smaller, is
+   * answered with it, a moment later, and the pack draws nothing. A larger
+   * size (the window grew past it) is drawn anew.
+   */
+  requestMap(extentM: Rect2, sizePx: Vec2): void {
+    const pack = this.pack;
+    if (pack === null) {
+      return;
+    }
+    const kept = this.mapKept;
+    if (kept !== null && kept.dir === this.packDir && kept.extent.equals(extentM) && kept.size.x >= sizePx.x && kept.size.y >= sizePx.y) {
+      const dir = this.packDir;
+      callDeferred(() => this.mapReady.emit(kept.picture, dir));
+      return;
+    }
+    // Requests still waiting share the one answer the pack gives them all.
+    if (this.mapListening === null || this.mapListening.pack !== pack) {
+      const dir = this.packDir;
+      const fn = (picture: MapPicture): void => {
+        pack.mapReady.disconnect(fn);
+        if (this.mapListening?.fn === fn) {
+          this.mapListening = null;
+        }
+        this.forwardMap(picture, dir);
+      };
+      pack.mapReady.connect(fn);
+      this.mapListening = { pack, fn };
+    }
+    this.mapWanted = { extent: extentM.clone(), size: sizePx };
+    pack.renderer = this.renderer;
+    pack.requestMap(extentM, sizePx);
+  }
+
+  private forwardMap(picture: MapPicture, dir: string): void {
+    // The pack draws the latest request; its answer is kept for it.
+    if (dir === this.packDir && this.mapWanted !== null && !StylePack.isStandIn(picture)) {
+      this.mapKept = { dir, extent: this.mapWanted.extent, size: this.mapWanted.size, picture };
+    }
+    this.mapReady.emit(picture, dir);
   }
 
   setNames(on: boolean): void {

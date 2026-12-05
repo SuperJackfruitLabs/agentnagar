@@ -11,39 +11,45 @@
 //
 // Where the renderer differs from Godot's it is said where it happens; in
 // short: one shadow map fitted to the view where Godot splits four; the
-// lamps through a grid (core/lit.ts); no ambient occlusion and no glow
-// pass; what stands still drawn as a few merged meshes (core/static_batch.ts)
-// and a person as one or two (core/merge.ts).
+// lamps through a grid (core/lit.ts); no ambient occlusion; glow, the
+// tonemapper and antialiasing only for a pack with a look of its own, drawn
+// through a Viewport (styles/viewport.ts), and Pack3D's own look straight to
+// the page without glow; what stands still drawn as a few merged meshes
+// (core/static_batch.ts) and a person as one or two (core/merge.ts).
 //
-// Not carried over yet, each with the phase that brings it: the displays'
-// surfaces and the map's picture (W5); the station computer's live feed
-// and the view settled behind a chair (W6); clouds, boats, umbrellas,
-// wet ground and lamp streaks, which the voxel style has none of (W2, with
-// the styles that have them); the far bodies and far trees of kits that
-// have them (W2).
 
 import {
+  AdditiveBlending,
   AmbientLight,
   AnimationMixer,
   Box3,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  Color,
   DirectionalLight,
+  DoubleSide,
   Euler,
   Frustum,
   Group,
+  InstancedBufferAttribute,
   InstancedMesh,
   LineBasicMaterial,
   LineSegments,
   Matrix4,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
+  OrthographicCamera,
   PlaneGeometry,
+  ShaderMaterial,
+  Sprite,
+  SpriteMaterial,
+  Vector2,
   Vector3,
   Vector4,
 } from "three";
-import type { AnimationAction, Camera, Object3D, PerspectiveCamera } from "three";
+import type { AnimationAction, Camera, Material, Object3D, PerspectiveCamera, Texture } from "three";
 import { kinds } from "../core/catalogue";
 import * as CityGeometry from "../core/city_geometry";
 import type { Dict, Rgb } from "../core/gd";
@@ -68,11 +74,11 @@ import {
   radToDeg,
   roundi,
 } from "../core/gd";
-import { ENERGY, LampGrid, colour, haze, installLook, lit, sway } from "../core/lit";
+import { ENERGY, LampGrid, colour, flatOut, haze, installLook, lit, sway } from "../core/lit";
 import { drawMerged, opacityOf, setOpacity, shownSurfaces } from "../core/merge";
 import { MeshBatch, material } from "../core/mesh_batch";
 import { point } from "../core/motion";
-import { boundsOf, findChild, free, isMeshNode, localMatrix, markMeshNode, matrixIn, meshAabb, meshNodes, nameOf, surfacesOf, toWorld } from "../core/nodes";
+import { boundsOf, findChild, free, isMeshNode, localMatrix, markMeshNode, materialsUnder, matrixIn, meshAabb, meshNodes, nameOf, surfacesOf, toWorld } from "../core/nodes";
 import { OrbitRig, PRESETS } from "../core/orbit_rig";
 import { Sky } from "../core/sky";
 import { SPRING } from "../core/soft_contacts";
@@ -80,8 +86,14 @@ import { bake, batchOf, unbatched } from "../core/static_batch";
 import { TextSprite } from "../core/text_sprite";
 import { basisOf, rotY, scaled, xform } from "../core/xf";
 import { KitTown, chunksOf } from "./kit_town";
+import { Label3D } from "./surfaces";
+import * as Surfaces from "./surfaces";
+import { UiTheme } from "../core/ui/ui_theme";
 import { packFiles } from "./pack_files";
-import { DOOR_S, SHADOW_ONLY_LAYER, STICK_DRAG_PX_PER_S, StylePack } from "./style_pack";
+import { RandomNumberGenerator } from "./random";
+import { DOOR_S, MAP_LETTERBOX, SHADOW_ONLY_LAYER, STICK_DRAG_PX_PER_S, StylePack, callDeferred, plainPicture } from "./style_pack";
+import type { MapPicture, ScreenShown } from "./style_pack";
+import { Environment, Viewport } from "./viewport";
 import { EYE_HEIGHT, SEATED_EYE } from "../core/fpv_camera";
 
 export const WALL_HEIGHT = 2.4;
@@ -166,8 +178,69 @@ export const TRAM_GLOW_SHARE = 0.35;
 export const SCREEN_LIFT_M = 0.003;
 /** How bright a screen in use shines. */
 export const SCREEN_GLOW_ENERGY = 0.6;
+/** The size of a workstation screen's live feed, in pixels. */
+export const SCREEN_FEED_SIZE = new Vec2(256, 160);
+/** How much brighter the feed is drawn at the top of the activity pulse. */
+export const SCREEN_PULSE_GAIN = 0.35;
+/** The station computer's backdrop: how far behind the chair the view settles, metres, and how steeply it looks down, degrees. */
+export const COMPUTER_DISTANCE = 2.6;
+export const COMPUTER_PITCH = -24.0;
 /** How many streaks fall at full rain. */
 export const RAIN_STREAKS = 6000;
+/** Beyond this, people switch to their merged far body (a kit with one). */
+export const FAR_M = 45.0;
+/**
+ * Beyond this, planting with a far version (the kit's `<piece>_far`: its
+ * crown as solid lobes, no leaf cards) draws that instead.
+ */
+export const FAR_TREE_M = 90.0;
+/**
+ * A style's "wet_ground": its paving and street materials, which rain
+ * turns glossy and dark, by how their names begin.
+ */
+export const WET_MATERIALS = ["paving", "asphalt", "kerb", "road", "path", "street"];
+/** A person's small parts (the face plate, soles, eyes, badge) cast shadows nobody sees. */
+export const SHADOWLESS_PARTS = ["face", "details", "eyes", "badge"];
+/** Godot's DirectionalLight3D shadow modes, as a style's look sets them. */
+export const SHADOW_ORTHOGONAL = 0;
+export const SHADOW_PARALLEL_2_SPLITS = 1;
+export const SHADOW_PARALLEL_4_SPLITS = 2;
+/** Godot's Viewport.MSAA levels, as samples a pixel. */
+export const MSAA_DISABLED = 0;
+export const MSAA_2X = 2;
+export const MSAA_4X = 4;
+
+/**
+ * What a style's look sets on the sun (Godot's DirectionalLight3D), by
+ * Godot's names. Here its shadows are one map fitted to the view, so the
+ * mode is kept as set and not drawn; the blur is the map's, and the angular
+ * distance the sun's disc in the sky.
+ */
+export class SunLook {
+  shadow_enabled = true;
+  directional_shadow_mode = SHADOW_PARALLEL_4_SPLITS;
+  directional_shadow_max_distance = 220.0;
+  directional_shadow_blend_splits = true;
+  shadow_blur = 1.4;
+  light_angular_distance = 0.6;
+}
+/**
+ * A surface's text, in metres a pixel of its font: 32 px lines are 6.4 cm
+ * tall, for someone standing at the display to read. Text too tall for its
+ * face is shrunk, down to 20 px (4 cm lines, still read from its stand
+ * anchor), then loses its last headlines.
+ */
+export const SURFACE_PIXEL_M = 0.002;
+export const SURFACE_FONT_PX = 32;
+export const SURFACE_MIN_FONT_PX = 20;
+/** Far away, the chip is drawn twice as large. */
+export const SURFACE_FAR_SCALE = 2;
+/** How far the text stands out from the display anchor, so it is drawn in front of the board rather than inside it. */
+export const SURFACE_LIFT_M = 0.03;
+/** How high over the ground the map's camera stands, in metres: above every roof, looking straight down. */
+export const MAP_EYE_M = 200.0;
+/** How far past the ground the map's camera sees, so the river below the ground is drawn too. */
+export const MAP_SHADOW_BELOW_M = 40.0;
 /**
  * The parts of a rider a kit with no far body drops in a far tram: seen
  * through the tram's glass from further off than RIDER_FAR_M they are a
@@ -180,6 +253,25 @@ export const FAR_SHED = ["shoes", "backpack"];
  * walker carries is moved with it each frame.
  */
 export const TRIMMED_PARTS = ["hair_0", "hair_1", "hair_2", "hair_3", "hat_sun", "backpack", "apron", "jacket", "hood", "scarf"];
+
+export interface Lamp {
+  index: number;
+  /** Whose it is: a placement's ID, a room's, a tram's, or the piece its hanging lights belong to. */
+  of: string;
+  /**
+   * What it is: a placement's own light (Godot's meta `lamp_of`), a room's
+   * glow, one of a tram's, or a style's glow under hanging lights
+   * (`lights_of`).
+   */
+  kind: "placement" | "room" | "tram" | "lights";
+  /** Godot's meta `energy_scale`. */
+  scale: number;
+  at: Vector3;
+  range: number;
+  /** Where it starts to fade with distance from the camera, in metres (0: it does not), and how far it has (1 whole). */
+  fadeBegin: number;
+  fade: number;
+}
 
 interface Shell {
   root: Object3D;
@@ -229,11 +321,36 @@ interface Player {
   current: string;
 }
 
-interface Person {
+/**
+ * One of a person's parts shown and hidden on its own: the node, the meshes
+ * drawn for it, and what a style draws round them (an ink line).
+ */
+export interface Part {
+  node: Object3D;
+  drawn: Mesh[];
+  lines: Mesh[];
+}
+
+export interface Person {
   model: Object3D;
   player: Player | null;
-  /** The meshes drawn for it (see core/merge.ts). */
+  /** The meshes drawn for its near parts (see core/merge.ts). */
   drawn: Mesh[];
+  /** What a style draws round its near parts (an ink line); shown with them, and only while the body is whole. */
+  lines: Mesh[];
+  /** How opaque the body was last drawn (1 whole). */
+  shown: number;
+  /**
+   * Its far body (a kit with one): the merged body drawn beyond FAR_M, where
+   * the near parts give way. `farShown` says which of the two shows now, and
+   * `aboard` how its tram's distance decides it while it rides (null off one).
+   */
+  far: Part | null;
+  farShown: boolean;
+  aboard: boolean | null;
+  /** Its umbrella (a kit with one), furled until it rains outdoors. */
+  umbrella: Part | null;
+  icon: Sprite;
   glyph: TextSprite;
   /** How opaque its body is drawn for its own sake (an offline person fades). */
   own: number;
@@ -261,11 +378,29 @@ export class Pack3D extends StylePack {
   sun: DirectionalLight | null = null;
   ambient: AmbientLight | null = null;
   sky: Sky | null = null;
+  /** Godot's Environment, as the pack and its look set it. */
+  env = new Environment();
+  /** What the style's look sets on the sun. */
+  sunLook = new SunLook();
+  /**
+   * The viewport a pack with a look of its own is drawn through (its
+   * antialiasing, glow, tonemapper and adjustments); null for a pack that
+   * keeps Pack3D's, drawn straight to the page.
+   */
+  screen: Viewport | null = null;
   /** Godot's tonemap exposure, which the renderer is given while this pack shows. */
   exposure = 0.95;
-  /** The lamps (Godot's OmniLight3Ds): each one's number in the grid, and whose it is. */
+  /**
+   * The lamps (Godot's OmniLight3Ds): each one's number in the grid, whose
+   * it is, where it hangs, how far it reaches, how its energy is scaled
+   * (LitPack dims those near the ground), and whether it rides in a tram.
+   */
   lampGrid: LampGrid | null = null;
-  lamps: { index: number; of: string; scale: number }[] = [];
+  lamps: Lamp[] = [];
+  clouds: Object3D[] = [];
+  boats: Object3D[] = [];
+  /** Where clouds drift, in metres: they wrap around this box. */
+  skyBox = new Rect2();
   roomRects = new Map<string, Dict>();
   /** The pack's KitTown: whole buildings and scenery from its kit. */
   town: KitTown | null = null;
@@ -328,9 +463,50 @@ export class Pack3D extends StylePack {
   private readonly screenFaces = new Map<string, Mesh>();
   private screenIdle: MeshStandardMaterial | null = null;
   private screenGlow: MeshStandardMaterial | null = null;
+  /** The one live feed's material, made when first shown. */
+  private screenLive: MeshBasicMaterial | null = null;
   /** Falling rain round the view, built when it first rains. */
   private rainNode: LineSegments | null = null;
   private rainClock = 0;
+  /** Seconds the pack has been shown, for the boats' bobbing. */
+  private bobClock = 0;
+  /**
+   * Whether umbrellas were last shown open, so easing rain re-checks them
+   * only when it crosses the threshold (the clock in process follows people
+   * in and out).
+   */
+  private umbrellasOpen = false;
+  private umbrellaClock = 0;
+  /**
+   * Reflection streaks under the lamps on wet ground (a style's
+   * "rain_streaks"), made when it first rains: where each lies, and the one
+   * mesh they are drawn as.
+   */
+  streaks: Vector3[] = [];
+  private streakNode: InstancedMesh | null = null;
+  /** Whether the streaks show, and how see-through they are (Godot's transparency, 1 gone). */
+  streaksShown = false;
+  streakTransparency = 1;
+  /**
+   * A style's "wet_ground": its paving and street materials, with their dry
+   * roughness and colour, which rain turns glossy and dark.
+   */
+  private readonly wet = new Map<MeshStandardMaterial, [number, Color]>();
+  /** The planting's far versions, by the piece they stand for. */
+  private readonly farPlanting: Object3D[] = [];
+  /**
+   * What is drawn only within a range of the camera (Godot's visibility
+   * ranges): each node's `userData` holds `rangeBegin`, `rangeEnd` and their
+   * margins, in metres.
+   */
+  private readonly ranged: Object3D[] = [];
+  /** The presence icons' pictures, turned for a sprite, by path. */
+  private readonly iconMaps = new Map<string, Texture>();
+  /** The sun's reach as the style's look set it, before any quality change (-1 until first shown). */
+  private fullReach = -1.0;
+  /** Ambient occlusion and screen-space reflections as the look set them, before any quality change. */
+  private fullEffects: { ssao: boolean; ssr: boolean } | null = null;
+  private shadows: { atlas: number; filter: number } = { atlas: 4096, filter: 2 };
   private readonly frustum = new Frustum();
   private bakedOnce = false;
 
@@ -415,6 +591,8 @@ export class Pack3D extends StylePack {
     this.add(world);
     this.town = this.makeTown();
     this.town.spring = SPRING;
+    // What rain wets is drawn with its own materials, so it can.
+    this.town.wet = this.style.wet_ground === true ? WET_MATERIALS : [];
     this.environment();
     for (const d of manifest.city.districts ?? []) {
       for (const f of d.facilities ?? []) {
@@ -460,6 +638,8 @@ export class Pack3D extends StylePack {
     }
     this.placements(manifest);
     this.makeCamera(bounds, extent);
+    this.makeClouds(extent.grow(60.0));
+    this.makeBoats(manifest);
     this.styleNode(world);
     this.swayMaterials();
     this.warmPeople();
@@ -506,8 +686,109 @@ export class Pack3D extends StylePack {
     // What is left is what shows: draw it as one mesh a kind of surface.
     const person = this.people.get(String(node.userData.occupant ?? ""));
     if (person !== undefined && person.drawn.length === 0) {
-      person.drawn = drawMerged(shownSurfaces(meshNodes(model, true)), String(model.userData.scenePath ?? "person"));
+      this.drawPerson(person);
     }
+  }
+
+  /**
+   * Draws `person` from the parts it shows now (see core/merge.ts): its
+   * near parts as one mesh a kind of surface; its far body, where the pack
+   * dressed one (dressFar), as another, shown in their place beyond FAR_M;
+   * and its umbrella on its own, since rain opens and shuts it.
+   */
+  protected drawPerson(person: Person): void {
+    const model = person.model;
+    const kept = String(model.userData.scenePath ?? "person");
+    const farNode = model.userData.farDressed === true ? findChild(model, "far") : null;
+    const umbrellaNode = findChild(model, "umbrella");
+    const near: Object3D[] = [];
+    for (const n of meshNodes(model, true)) {
+      if (!Pack3D.within(n, farNode) && !Pack3D.within(n, umbrellaNode)) {
+        near.push(n);
+      }
+    }
+    person.drawn = drawMerged(shownSurfaces(near), kept);
+    if (farNode !== null) {
+      const surfaces: Mesh[] = [];
+      for (const n of meshNodes(farNode, true)) {
+        surfaces.push(...surfacesOf(n));
+      }
+      person.far = { node: farNode, drawn: drawMerged(surfaces, kept + "|far"), lines: [] };
+      this.showFar(person, person.farShown);
+    }
+    if (umbrellaNode !== null) {
+      const surfaces: Mesh[] = [];
+      for (const n of meshNodes(umbrellaNode, true)) {
+        surfaces.push(...surfacesOf(n));
+      }
+      const open = umbrellaNode.visible;
+      // The node stays in the scene; the meshes drawn for it are what is shown and hidden.
+      person.umbrella = { node: umbrellaNode, drawn: drawMerged(surfaces, kept + "|umbrella"), lines: [] };
+      this.showUmbrella(person, open);
+    }
+  }
+
+  /** Every mesh drawn for `person`'s body: its near parts, its far body and its umbrella. */
+  private static bodyOf(person: Person): Mesh[] {
+    return [...person.drawn, ...(person.far?.drawn ?? []), ...(person.umbrella?.drawn ?? [])];
+  }
+
+  /**
+   * Shows `person` by its far body (`far`) or by its near parts. A style
+   * that draws more for a person (an ink line) shows and hides it here.
+   */
+  protected showFar(person: Person, far: boolean): void {
+    person.farShown = far;
+    for (const m of person.drawn) {
+      m.visible = !far;
+    }
+    for (const m of person.far?.drawn ?? []) {
+      m.visible = far;
+    }
+    // A faded body is drawn without its line; so is a far body behind a
+    // far tram's glass, where the line is one nobody sees.
+    const whole = person.shown >= 1;
+    for (const m of person.lines) {
+      m.visible = !far && whole;
+    }
+    for (const m of person.far?.lines ?? []) {
+      m.visible = far && whole && person.aboard !== true;
+    }
+    // The umbrella is a near part: it gives way with them.
+    for (const m of person.umbrella?.drawn ?? []) {
+      m.visible = !far && person.umbrella?.node.userData.open === true;
+    }
+  }
+
+  /** Opens or furls `person`'s umbrella. */
+  private showUmbrella(person: Person, open: boolean): void {
+    const umbrella = person.umbrella;
+    if (umbrella === null) {
+      return;
+    }
+    umbrella.node.userData.open = open;
+    // The node is what the kit hides; the meshes drawn for it stand beside
+    // or under it, so both are told.
+    umbrella.node.visible = open;
+    for (const m of umbrella.drawn) {
+      m.visible = open && !person.farShown;
+    }
+  }
+
+  /** Whether `id`'s umbrella is open (false without one). */
+  umbrellaOpen(id: string): boolean {
+    return this.people.get(id)?.umbrella?.node.userData.open === true;
+  }
+
+  /** Whether `id` is shown by its far body now (false for a kit without one). */
+  farBodyShown(id: string): boolean {
+    const person = this.people.get(id);
+    return person !== undefined && person.far !== null && person.farShown;
+  }
+
+  /** The meshes drawn for `id`'s far body (none for a kit without one). */
+  farBodyOf(id: string): Mesh[] {
+    return this.people.get(id)?.far?.drawn ?? [];
   }
 
   /** Drops what the pack keeps about `id`. */
@@ -519,6 +800,18 @@ export class Pack3D extends StylePack {
     this.stepOf.delete(id);
     this.onPerch.delete(id);
     this.labels.delete(id);
+  }
+
+  /**
+   * Whether `node` is `top` or stands under it.
+   */
+  private static within(node: Object3D, top: Object3D | null): boolean {
+    for (let n: Object3D | null = node; n !== null; n = n.parent) {
+      if (n === top) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -582,6 +875,8 @@ export class Pack3D extends StylePack {
       for (const n of chunksOf(node)) {
         this.tagPlacements(n, n.userData.placementIds ?? []);
         n.userData.rangeEnd = MEADOW_RANGE_M;
+        n.userData.rangeEndMargin = 4.0;
+        this.ranged.push(n);
         this.softChunks.push({ multimesh: n, reach });
       }
     }
@@ -798,6 +1093,142 @@ export class Pack3D extends StylePack {
     }
   }
 
+  // ---- Displays' surfaces ----
+
+  /**
+   * Draws a display's text as a Label3D on its display anchor: at the top
+   * of the surface, facing the way the surface faces (the anchor's facing,
+   * its outward normal), wrapped to its width, in the style's
+   * `surfaces.near` colour over the overlay's body face. Where the style's
+   * piece carries a `display` node (the middle of its drawn face, its -Z
+   * the face's outward normal, its scale the face's size), the text mounts
+   * there instead, so it lies on the face the style draws, wherever the
+   * piece was fitted, within that face and the anchor's size both. The
+   * text's top is 5% of the face below its top edge, and showSurface keeps
+   * the text within the 90% below that (`textHeight`, metres).
+   */
+  override makeSurface(surface: Dict): Object3D | null {
+    const near = this.resolve("surfaces", "near");
+    const label = new Label3D();
+    label.name = "Surface_" + String(surface.id).replaceAll(":", "_");
+    label.userData.placementId = surface.id;
+    if (this.surfaceFont === null) {
+      const ui = UiTheme.fromStyle(this.style);
+      this.surfaceFont = { family: ui.bodyFont, weight: ui.bodyWeight };
+    }
+    label.font = this.surfaceFont.family;
+    label.fontWeight = this.surfaceFont.weight;
+    label.modulate = String(near.colour ?? "#FFFFFF");
+    label.outlineModulate = "rgba(0, 0, 0, 0.8)";
+    label.outlineSize = 8;
+    label.pixelSize = SURFACE_PIXEL_M;
+    const size: Dict = surface.size;
+    let width = Number(size.w) / 100.0;
+    let height = Number(size.d) / 100.0;
+    let facing = degToRad(Number(surface.facing));
+    const at = (surface.pos as Vec2).div(100.0);
+    let middle = new Vector3(at.x, Number(surface.height) / 100.0 + height / 2.0, at.y);
+    const drawn = this.displayFace(String(surface.id));
+    if (drawn !== null) {
+      const bx = new Vector3();
+      const by = new Vector3();
+      const bz = new Vector3();
+      drawn.extractBasis(bx, by, bz);
+      const out = bz.clone().negate();
+      facing = Math.atan2(out.x, -out.z);
+      middle = new Vector3().setFromMatrixPosition(drawn);
+      width = Math.min(width, bx.length());
+      height = Math.min(height, by.length());
+    }
+    label.width = (width * 0.9) / SURFACE_PIXEL_M;
+    label.userData.textHeight = height * 0.9;
+    const mount = middle.clone().addScaledVector(new Vector3(0, 1, 0), height * 0.45);
+    const normal = new Vector3(Math.sin(facing), 0.0, -Math.cos(facing));
+    label.position.copy(mount.addScaledVector(normal, SURFACE_LIFT_M));
+    // A Label3D reads from its +Z side: turned to face the normal.
+    label.rotation.y = Math.PI - facing;
+    (this.world as Group).add(label);
+    this.surfaceFontsWatched();
+    return label;
+  }
+
+  /** Where placement `id`'s piece draws its display's face (its `display` node), in world space; null when it draws none. */
+  displayFace(id: string): Matrix4 | null {
+    const node = this.placementNodes.get(id);
+    if (node === undefined || node instanceof InstancedMesh) {
+      return null;
+    }
+    const face = findChild(node, "display");
+    if (face === null) {
+      return null;
+    }
+    return toWorld(face);
+  }
+
+  /** The display's face, read once for all of its surfaces: the style's body face, as CSS. */
+  private surfaceFont: { family: string; weight: number } | null = null;
+  /** Whether the page's fonts are watched for the body face coming in. */
+  private fontsWatched = false;
+
+  /**
+   * The face loads after the pack may have drawn and fitted its surfaces
+   * in a stand-in: once a face comes in, each surface is fitted and drawn
+   * again. (Godot has its fonts at once.)
+   */
+  private surfaceFontsWatched(): void {
+    if (this.fontsWatched || typeof document === "undefined" || document.fonts === undefined) {
+      return;
+    }
+    this.fontsWatched = true;
+    document.fonts.addEventListener("loadingdone", () => {
+      for (const [id, s] of this.surfaces) {
+        if (s.level !== "" && s.node instanceof Label3D) {
+          this.showSurface(id, String(s.level), true);
+        }
+      }
+    });
+  }
+
+  /**
+   * Shows surface `id`'s text at `level`, as large as it is drawn at that
+   * level when it fits its face (makeSurface's `textHeight`), else shrunk to
+   * fit, down to SURFACE_MIN_FONT_PX; text still too tall drops its last
+   * headlines, one at a time. "Sample" and the title stay.
+   */
+  override showSurface(id: string, level: string, again = false): void {
+    const label = this.surfaces.get(id)?.node;
+    if (!(label instanceof Label3D)) {
+      return;
+    }
+    const near = this.resolve("surfaces", "near");
+    const scale = Math.max(1, Math.trunc(Number(near.font_scale ?? 1)));
+    const largest = SURFACE_FONT_PX * scale * (level === Surfaces.FAR ? SURFACE_FAR_SCALE : 1);
+    const least = SURFACE_MIN_FONT_PX * scale;
+    const room = Number(label.userData.textHeight ?? Infinity) / SURFACE_PIXEL_M;
+    let lines = Math.trunc(Number(near.max_lines ?? 3));
+    for (;;) {
+      const text = this.surfaceText(id, lines);
+      let fontSize = largest;
+      while (fontSize > least && Pack3D.textSize(label, text, fontSize).y > room) {
+        fontSize -= 1;
+      }
+      if (lines <= 0 || Pack3D.textSize(label, text, fontSize).y <= room) {
+        label.fontSize = fontSize;
+        if (again) {
+          label.forget();
+        }
+        label.text = text;
+        return;
+      }
+      lines -= 1;
+    }
+  }
+
+  /** The size, in `label`'s pixels, of `text` at `fontSize` as the label wraps it. */
+  static textSize(label: Label3D, text: string, fontSize: number): Vec2 {
+    return label.textSize(text, fontSize);
+  }
+
   /**
    * Stretches `piece` (kit piece `path`, turned `turn` degrees within its
    * kind's frame, a right angle, for placement `p`) so its walking-band
@@ -865,14 +1296,14 @@ export class Pack3D extends StylePack {
     if (findChild(node, "light") === null) {
       return;
     }
-    this.addLamp(KitTown.lightPoint(node), 8.0, { r: 1.0, g: 0.85, b: 0.55 }, id);
+    this.addLamp(KitTown.lightPoint(node), 8.0, { r: 1.0, g: 0.85, b: 0.55 }, id, "placement");
   }
 
   /** One of Godot's OmniLight3Ds, as a lamp in the grid (see core/lit.ts). */
-  private addLamp(at: Vector3, range: number, c: Rgb, of: string): number {
+  protected addLamp(at: Vector3, range: number, c: Rgb, of: string, kind: Lamp["kind"] = "room"): number {
     const index = (this.lampGrid as LampGrid).add(at, range, colour(c));
     if (index >= 0) {
-      this.lamps.push({ index, of, scale: 1 });
+      this.lamps.push({ index, of, kind, scale: 1, at: at.clone(), range, fadeBegin: 0, fade: 1 });
     }
     return index;
   }
@@ -905,16 +1336,45 @@ export class Pack3D extends StylePack {
 
   /**
    * Plants `xforms` of kit piece `path` as one multimesh (or its chunks),
-   * each instance tagged with its placement from `ids`.
+   * each instance tagged with its placement from `ids`; a piece with a far
+   * version (`<piece>_far`: its crown as solid lobes, no leaf cards) swaps to
+   * it beyond FAR_TREE_M.
    */
   private plant(path: string, xforms: Matrix4[], ids: string[]): void {
-    const node = (this.town as KitTown).tiles(path, xforms, "Planting", true, ids);
+    const town = this.town as KitTown;
+    const node = town.tiles(path, xforms, "Planting", true, ids);
     (this.world as Group).add(node);
     this.planted.set(path, node);
+    const farPath = path.replace(/\.([^./]+)$/, "_far.$1");
+    let farNode: Object3D | null = null;
+    if (farPath !== path && this.assets?.has(this.asset(farPath)) === true) {
+      farNode = town.tiles(farPath, xforms, "Planting", false, ids);
+      (this.world as Group).add(farNode);
+    }
     for (const n of chunksOf(node)) {
       this.planting.push(n);
       this.tagPlacements(n, n.userData.placementIds ?? []);
+      if (farNode !== null) {
+        n.userData.rangeEnd = FAR_TREE_M;
+        n.userData.rangeEndMargin = 4.0;
+        this.ranged.push(n);
+      }
     }
+    if (farNode !== null) {
+      const piece = (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
+      for (const n of chunksOf(farNode)) {
+        n.userData.farOf = piece;
+        n.userData.rangeBegin = FAR_TREE_M;
+        n.userData.rangeBeginMargin = 4.0;
+        this.farPlanting.push(n);
+        this.ranged.push(n);
+      }
+    }
+  }
+
+  /** The planting's far versions' multimeshes (each `userData.farOf` the piece it stands for). */
+  farPlantingChunks(): Object3D[] {
+    return [...this.farPlanting];
   }
 
   /**
@@ -942,11 +1402,99 @@ export class Pack3D extends StylePack {
     return this.town !== null ? this.town.waterY : -0.55;
   }
 
-  private environment(): void {
+  /**
+   * A few of the style's `boat` moored along the river, bobbing: scatter of
+   * the pack's own, so only where no one walks (see placeDecor).
+   */
+  private makeBoats(m: Dict): void {
+    const boatPath = this.style.boat;
+    if (boatPath === undefined || boatPath === null) {
+      return;
+    }
+    const world = this.world as Group;
+    for (const item of m.scenery ?? []) {
+      if (item.kind !== "water") {
+        continue;
+      }
+      const r = CityGeometry.rectM(item.rect);
+      // Moorings keep clear of the bridges that cross the river.
+      const crossings: [number, number][] = [];
+      for (const sc of m.scenery ?? []) {
+        if (sc.kind === "bridge") {
+          const ends = CityGeometry.sceneryPoints(sc);
+          crossings.push([(ends[0].y + ends[1].y) / 2.0, Number(sc.width ?? 400) / 200.0 + 5.0]);
+        }
+      }
+      for (let k = 0; k < 5; k++) {
+        const boat = unbatched(this.scene(String(boatPath)));
+        const h = hashString(`boat${k}`);
+        let z = r.y + (r.h * (k + 0.5)) / 5.0;
+        for (const c of crossings) {
+          if (Math.abs(z - c[0]) < c[1]) {
+            z = c[0] + c[1] * (z >= c[0] ? 1.0 : -1.0);
+          }
+        }
+        boat.position.set(r.x + r.w * (0.25 + (h % 50) / 100.0), this.waterY(), z);
+        boat.rotation.y = Math.PI * (h % 2) + (h % 30) / 100.0 - 0.15;
+        const hull = boundsOf(boat);
+        if (!this.placeDecor(boat, new Rect2(hull.min.x, hull.min.z, hull.max.x - hull.min.x, hull.max.z - hull.min.z))) {
+          continue;
+        }
+        boat.userData.scenery = "boat";
+        // It bobs: drawn on its own, as one mesh a kind of surface.
+        drawMerged(Pack3D.surfacesUnder(boat), String(boatPath));
+        world.add(boat);
+        this.boats.push(boat);
+      }
+    }
+  }
+
+  /** Every surface of every mesh node under `node`. */
+  protected static surfacesUnder(node: Object3D): Mesh[] {
+    const out: Mesh[] = [];
+    for (const n of meshNodes(node, true)) {
+      out.push(...surfacesOf(n));
+    }
+    return out;
+  }
+
+  /** The style's `clouds` drifting slowly east over the district. */
+  private makeClouds(box: Rect2): void {
+    this.skyBox = box;
+    const kindsOfCloud: string[] = this.style.clouds ?? [];
+    if (kindsOfCloud.length === 0) {
+      return;
+    }
+    const rng = new RandomNumberGenerator(11);
+    for (let k = 0; k < 12; k++) {
+      const path = String(kindsOfCloud[k % kindsOfCloud.length]);
+      const cloud = unbatched(this.scene(path));
+      const x = rng.randfRange(box.x, box.endX);
+      const y = rng.randfRange(48.0, 72.0);
+      const z = rng.randfRange(box.y, box.endY);
+      cloud.position.set(x, y, z);
+      cloud.rotation.y = rng.randfRange(-0.4, 0.4);
+      cloud.scale.setScalar(rng.randfRange(2.2, 3.6));
+      // A cloud casts no shadow, and drifts: drawn on its own.
+      drawMerged(Pack3D.surfacesUnder(cloud), path, false);
+      (this.world as Group).add(cloud);
+      this.clouds.push(cloud);
+    }
+  }
+
+  /**
+   * The pack's light and air (Godot's WorldEnvironment and sun): the values
+   * every 3D pack starts from. A pack with a look of its own tunes `env`
+   * and `sunLook` after this, and draws through a Viewport (`screen`).
+   */
+  protected environment(): void {
     const world = this.world as Group;
     // Godot's environment: ACES at a white of 6 and an exposure of 0.95,
-    // contrast 1.05 and saturation 1.12. Its ambient occlusion and its glow
-    // pass are not drawn here (see the file's comment).
+    // contrast 1.05 and saturation 1.12, written into the materials for a
+    // pack drawn straight to the page. Its ambient occlusion is not drawn,
+    // nor, without a look of its own, its glow (see the file's comment).
+    this.env = new Environment();
+    this.sunLook = new SunLook();
     installLook(6.0, 1.05, 1.12);
     this.exposure = 0.95;
     this.sky = new Sky();
@@ -970,6 +1518,91 @@ export class Pack3D extends StylePack {
     this.sun = sun;
     this.lampGrid = new LampGrid();
     this.setTimeOfDay(720);
+  }
+
+  /**
+   * Hands what the look set on the sun to the light and the sky: the
+   * shadow's blur (none where the style asks for hard shadows) and the
+   * sun's disc.
+   */
+  protected applySunLook(): void {
+    if (this.sun !== null) {
+      this.sun.shadow.radius = String(this.style.shadow_filter ?? "") === "hard" ? 0.0 : this.sunLook.shadow_blur;
+    }
+    this.sky?.setSunSize(this.sunLook.light_angular_distance);
+    this.exposure = this.env.tonemap_exposure;
+  }
+
+  /**
+   * The sun's shadow quality a style asks for: "shadow_atlas" (the shadow
+   * map's size), "shadow_filter" (hard, very_low, low, medium),
+   * "shadow_splits" (1 or 2) and "shadow_distance" (metres). Low quality
+   * (`qualityLow`) halves the atlas and the shadows' reach. Here the
+   * shadows are one map fitted to the view (fitShadow), which takes the
+   * atlas's size; the splits and the reach are kept as asked, for what
+   * reads them.
+   */
+  private shadowQuality(): void {
+    let atlas = Math.trunc(this.style.shadow_atlas ?? 4096);
+    if (this.qualityLow) {
+      atlas = Math.trunc(atlas / 2);
+    }
+    const filters: Record<string, number> = { hard: 0, very_low: 1, low: 2, medium: 3 };
+    this.shadows = { atlas, filter: filters[String(this.style.shadow_filter ?? "")] ?? 2 };
+    if (this.fullReach < 0.0) {
+      this.fullReach = this.sunLook.directional_shadow_max_distance;
+    }
+    const splits = Math.trunc(this.style.shadow_splits ?? 0);
+    if (splits === 1) {
+      this.sunLook.directional_shadow_mode = SHADOW_ORTHOGONAL;
+    } else if (splits === 2) {
+      this.sunLook.directional_shadow_mode = SHADOW_PARALLEL_2_SPLITS;
+    }
+    this.sunLook.directional_shadow_max_distance = this.shadowReach();
+    // Ambient occlusion and screen-space reflections as the style's look
+    // set them (a style may say "ssao" itself), and off at Low quality.
+    // Neither is drawn here; the flags are kept as Godot keeps them.
+    if (this.fullEffects === null) {
+      this.fullEffects = { ssao: Boolean(this.style.ssao ?? this.env.ssao_enabled), ssr: this.env.ssr_enabled };
+    }
+    this.env.ssao_enabled = this.fullEffects.ssao && !this.qualityLow;
+    this.env.ssr_enabled = this.fullEffects.ssr && !this.qualityLow;
+    this.applySunLook();
+  }
+
+  /**
+   * How far the sun's shadows reach, in metres: the style's
+   * "shadow_distance", or its look's own reach, halved at Low quality.
+   */
+  shadowReach(): number {
+    const reach = Number(this.style.shadow_distance ?? (this.fullReach >= 0.0 ? this.fullReach : 0.0));
+    return this.qualityLow ? reach / 2.0 : reach;
+  }
+
+  /** The shadow map's size and filter as this style set them. */
+  shadowSettings(): { atlas: number; filter: number } {
+    return this.shadows;
+  }
+
+  /**
+   * Whether the style smooths its edges with FXAA as well as MSAA; Low
+   * quality then drops MSAA altogether.
+   */
+  usesFxaa(): boolean {
+    return false;
+  }
+
+  /**
+   * The viewport MSAA a style asks for ("msaa": 2 or 4; 4 by default). At
+   * Low quality it is 2x, or none where the style asks for none ("msaa": 0)
+   * or also uses FXAA.
+   */
+  msaaLevel(): number {
+    const asked = Math.trunc(this.style.msaa ?? 4);
+    if (this.qualityLow) {
+      return asked === 0 || this.usesFxaa() ? MSAA_DISABLED : MSAA_2X;
+    }
+    return asked === 2 ? MSAA_2X : MSAA_4X;
   }
 
   /** The day's colours at minute `m`, blended between the style's keys. */
@@ -1148,15 +1781,48 @@ export class Pack3D extends StylePack {
     this.addScreen(id);
   }
 
-  protected override drawScreen(id: string, state: string): void {
+  protected override drawScreen(id: string, shown: ScreenShown): void {
     const face = this.screenFaces.get(id);
-    if (face !== undefined) {
-      face.visible = state !== "idle";
+    if (face === undefined) {
+      return;
+    }
+    face.visible = shown.state !== "idle";
+    if (shown.state === "live" && shown.feed !== null) {
+      if (this.screenLive === null) {
+        // The computer's own pixels, as they are: unlit and not tone
+        // mapped, so neither the sun nor the night changes them.
+        this.screenLive = new MeshBasicMaterial({ toneMapped: false });
+        this.screenLive.name = "screen_live";
+        this.screenLive.userData.special = true;
+      }
+      if (this.screenLive.map !== shown.feed) {
+        this.screenLive.map = shown.feed;
+        this.screenLive.needsUpdate = true;
+      }
+      const bright = 1.0 + SCREEN_PULSE_GAIN * shown.pulse;
+      this.screenLive.color.setRGB(bright, bright, bright);
+      face.material = this.screenLive;
+    } else {
+      face.material = this.screenGlow as MeshStandardMaterial;
     }
   }
 
+  override screenFeedSize(id: string): Vec2 {
+    return this.screenFaces.has(id) ? SCREEN_FEED_SIZE : new Vec2(0, 0);
+  }
+
+  /** Where the screen's face stands, over the ground, in metres (Godot reads its display's transform; the face sits on it). */
+  override screenPoint(id: string): Vec2 | null {
+    const face = this.screenFaces.get(id);
+    if (face === undefined) {
+      return null;
+    }
+    const at = face.getWorldPosition(new Vector3());
+    return new Vec2(at.x, at.z);
+  }
+
   /** The face lit over workstation `id`'s screen, or null. */
-  screenOverlay(id: string): Mesh | null {
+  override screenOverlay(id: string): Mesh | null {
     return this.screenFaces.get(id) ?? null;
   }
 
@@ -1524,6 +2190,34 @@ export class Pack3D extends StylePack {
     }
   }
 
+  /**
+   * Overhead, the rig looks at the chair from close behind it, low, the way
+   * its sitter faces (the rig's yaw is the negated compass bearing: at 0 it
+   * looks north); in first person the eye turns (see StylePack).
+   */
+  override settleView(chairCm: Vec2, facing: number): unknown {
+    if (this.rig === null) {
+      return super.settleView(chairCm, facing);
+    }
+    const rig = this.rig;
+    const saved = { rig: [rig.position.clone(), rig.yaw, rig.pitch, rig.distance] as [Vector3, number, number, number] };
+    rig.pitch = COMPUTER_PITCH;
+    rig.flyTo(new Vector3(chairCm.x, 0, chairCm.y).divideScalar(100.0), COMPUTER_DISTANCE, -facing, 0.0);
+    this.refreshOpen();
+    return saved;
+  }
+
+  override restoreView(saved: unknown): void {
+    const was = (saved as { rig?: [Vector3, number, number, number] } | null)?.rig;
+    if (was === undefined || this.rig === null) {
+      super.restoreView(saved);
+      return;
+    }
+    this.rig.pitch = was[2];
+    this.rig.flyTo(was[0], was[3], was[1], 0.0);
+    this.refreshOpen();
+  }
+
   /** Hands the look settings to the orbit rig (see StylePack.applyLook). */
   override applyLook(): void {
     super.applyLook();
@@ -1644,11 +2338,11 @@ export class Pack3D extends StylePack {
 
   // ---- Occupants ----
 
-  private isAgent(view: Dict): boolean {
+  protected isAgent(view: Dict): boolean {
     return ["GuildAgent", "CityRoleAgent", "PersonalAgent"].includes(StylePack.occupantKey(view));
   }
 
-  private pickColour(list: readonly string[], key: number, fallback: string): Rgb {
+  protected pickColour(list: readonly string[], key: number, fallback: string): Rgb {
     if (list.length === 0) {
       return this.rgb(fallback);
     }
@@ -1708,6 +2402,12 @@ export class Pack3D extends StylePack {
       this.show(model, "hat_sun", entry.muted === true && h % 4 === 0);
       this.show(model, "backpack", [1, 5, 6].includes(posmod(k, 8)));
     }
+    // An umbrella, if the kit has one, stays furled until it rains outdoors.
+    const umbrella = findChild(model, "umbrella");
+    if (umbrella !== null) {
+      umbrella.visible = false;
+      this.paint(model, "umbrella", this.pickColour(this.style.umbrellas ?? [], h, "#E4513B"));
+    }
     let player: Player | null = null;
     const clips = this.assets?.animations(this.asset(path)) ?? [];
     if (clips.length > 0) {
@@ -1722,7 +2422,13 @@ export class Pack3D extends StylePack {
       // A phase of its own, so a crowd's poses fall on different frames.
       this.owed.set(id, (hashString(id) % 97) / 97.0 / ANIM_MAX_HZ);
     }
-    // Presence shows as a glyph (a style with icons draws those instead: W2).
+    // Presence shows as an icon, or as a glyph where a style has no icons.
+    const icon = unbatched(new Sprite(flatOut(new SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false }), "over")));
+    icon.name = "Icon";
+    icon.position.set(0, 2.25, 0);
+    icon.renderOrder = 10;
+    icon.visible = false;
+    root.add(icon);
     const glyph = new TextSprite({ fontSize: 64, outlineSize: 14, pixelSize: 0.006 });
     glyph.name = "Glyph";
     glyph.position.set(0, 2.25, 0);
@@ -1734,11 +2440,16 @@ export class Pack3D extends StylePack {
     label.visible = false;
     root.add(label);
     this.labels.set(id, label);
-    this.people.set(id, { model, player, drawn: [], glyph, own: 1, castBefore: null });
+    this.people.set(id, { model, player, drawn: [], lines: [], shown: 1, far: null, farShown: false, aboard: null, umbrella: null, icon, glyph, own: 1, castBefore: null });
     return root;
   }
 
-  private paint(model: Object3D, part: string, c: Rgb): void {
+  /** The record the pack keeps of occupant `id` while it is drawn. */
+  protected personOf(id: string): Person | undefined {
+    return this.people.get(id);
+  }
+
+  protected paint(model: Object3D, part: string, c: Rgb): void {
     const n = findChild(model, part);
     if (n === null) {
       return;
@@ -1748,11 +2459,77 @@ export class Pack3D extends StylePack {
       for (const s of surfacesOf(mi)) {
         s.material = m;
       }
+      // Godot's material_override: what the part is painted, whatever a
+      // style then makes of it.
+      mi.userData.override = true;
     }
     this.styleNode(n);
   }
 
-  private show(model: Object3D, part: string, on: boolean): void {
+  /** The material part `part` of `model` was painted (its override), or null. */
+  protected static overrideOf(part: Object3D | null): Material | null {
+    if (part === null || !isMeshNode(part) || part.userData.override !== true) {
+      return null;
+    }
+    return (surfacesOf(part)[0]?.material as Material | undefined) ?? null;
+  }
+
+  /**
+   * The far body takes the colours the near parts were painted, surface by
+   * surface (its surfaces are named by role), and shows only beyond FAR_M,
+   * where the near parts give way. Returns whether the model has one.
+   */
+  protected dressFar(model: Object3D): boolean {
+    const far = findChild(model, "far");
+    if (far === null || !isMeshNode(far)) {
+      return false;
+    }
+    far.userData.rangeBegin = FAR_M;
+    far.userData.rangeBeginMargin = 2.0;
+    let hair = "";
+    for (let k = 0; k < 4; k++) {
+      const node = findChild(model, `hair_${k}`);
+      if (node !== null && node.visible) {
+        hair = `hair_${k}`;
+      }
+    }
+    for (const surface of surfacesOf(far)) {
+      // The kit's own name for the surface, kept when it is repainted.
+      const role = String(surface.userData.role ?? (surface.material as Material).name);
+      surface.userData.role = role;
+      const source = Pack3D.overrideOf(findChild(model, role === "hair" ? hair : role));
+      if (source !== null) {
+        surface.material = source;
+      }
+    }
+    model.userData.farDressed = true;
+    return true;
+  }
+
+  /** Near parts give way to the far body at FAR_M. */
+  protected nearPartsEnd(model: Object3D): void {
+    for (const mi of meshNodes(model, true)) {
+      if (nameOf(mi) !== "far") {
+        mi.userData.rangeEnd = FAR_M;
+        mi.userData.rangeEndMargin = 2.0;
+      }
+    }
+  }
+
+  /** Shows the umbrellas of people outdoors while it rains. */
+  private updateUmbrellas(): void {
+    this.umbrellasOpen = this.rain > 0.15;
+    for (const [id, person] of this.people) {
+      const node = this.nodes.get(id);
+      if (person.umbrella === null || node === undefined) {
+        continue;
+      }
+      const p = node.position;
+      this.showUmbrella(person, this.rain > 0.15 && !this.indoors(new Vec2(p.x, p.z)) && this.poses.get(id) !== "sitting" && !this.riders.has(id));
+    }
+  }
+
+  protected show(model: Object3D, part: string, on: boolean): void {
     const n = findChild(model, part);
     if (n !== null) {
       n.visible = on;
@@ -1834,7 +2611,12 @@ export class Pack3D extends StylePack {
     const entry = this.resolve("headlines", headline);
     const view: Dict = this.views.get(id) ?? {};
     const shows = this.isAgent(view) || id === this.selected;
+    const iconShown = shows && "icon" in entry;
     const glyphShown = shows && !("icon" in entry) && "glyph" in entry;
+    if (iconShown) {
+      this.drawIcon(person.icon, String(entry.icon));
+    }
+    person.icon.visible = iconShown;
     if (glyphShown) {
       person.glyph.text = String(entry.glyph);
     }
@@ -1842,7 +2624,7 @@ export class Pack3D extends StylePack {
     person.model.visible = true;
     // Offline people fade: per person, so shared materials are untouched.
     person.own = headline === "Offline" ? 0.45 : 1;
-    setOpacity(person.drawn, person.own);
+    this.fadeBody(person, person.own);
     // Riders show no icon, and fade with their tram.
     const ride = this.riders.get(id);
     if (ride !== undefined) {
@@ -1850,6 +2632,53 @@ export class Pack3D extends StylePack {
       this.fadeRider(id, Math.max(0.0, this.trams.get(ride)?.opacity ?? 1.0));
     }
     this.animate(id);
+  }
+
+  /**
+   * Gives `icon` the picture at `path` (a presence icon), a pixel of it
+   * 6 mm in the world as Godot's Sprite3D draws it.
+   */
+  private drawIcon(icon: Sprite, path: string): void {
+    if (icon.userData.icon === path) {
+      return;
+    }
+    icon.userData.icon = path;
+    let map = this.iconMaps.get(path);
+    if (map === undefined) {
+      const picture = this.assets?.texture(this.asset(path)) ?? null;
+      if (picture === null) {
+        return;
+      }
+      // A sprite reads a picture from its foot up; the kit's pictures are
+      // kept head first.
+      map = picture.clone();
+      map.repeat.set(1, -1);
+      map.offset.set(0, 1);
+      map.needsUpdate = picture.image !== null && picture.image !== undefined;
+      this.iconMaps.set(path, map);
+    }
+    icon.material.map = map;
+    icon.material.needsUpdate = true;
+    const image = map.image as { width?: number; height?: number } | null | undefined;
+    icon.scale.set(Number(image?.width ?? 64) * 0.006, Number(image?.height ?? 64) * 0.006, 1);
+  }
+
+  /** The presence icon shown over `id` (its picture's path under the pack), or "" when none shows. */
+  iconOf(id: string): string {
+    const person = this.people.get(id);
+    return person !== undefined && person.icon.visible ? String(person.icon.userData.icon ?? "") : "";
+  }
+
+  /**
+   * Draws `person`'s body `opacity` opaque (see core/merge.ts). A style
+   * that draws more for a person (an ink line) fades it here.
+   */
+  protected fadeBody(person: Person, opacity: number): void {
+    setOpacity(Pack3D.bodyOf(person), opacity);
+    person.shown = opacity;
+    if (person.lines.length > 0 || (person.far?.lines.length ?? 0) > 0) {
+      this.showFar(person, person.farShown);
+    }
   }
 
   override setSelected(id: string): void {
@@ -1955,6 +2784,7 @@ export class Pack3D extends StylePack {
       }
     }
     this.fadeRoofs(delta);
+    this.bobClock += delta;
     // Planting casts shadows only near the eye (a style's "plant_shadow_m"):
     // fitted again once the camera has moved four metres.
     if (rig !== null && this.planting.length > 0) {
@@ -1967,20 +2797,79 @@ export class Pack3D extends StylePack {
     this.advancePeople(delta);
     this.animateVehicles(delta);
     this.followRain(delta);
-    this.showMeadows();
+    this.umbrellaClock += delta;
+    if (this.rain > 0.0 && this.umbrellaClock > 0.25) {
+      this.umbrellaClock = 0.0;
+      this.updateUmbrellas();
+    }
+    // Clouds would hide the city from a camera looking straight down.
+    const skyShown = rig === null || rig.pitch > -62.0;
+    for (let k = 0; k < this.boats.length; k++) {
+      this.boats[k].position.y = this.waterY() + Math.sin(this.bobClock * 1.3 + k * 1.7) * 0.05;
+    }
+    for (const cloud of this.clouds) {
+      cloud.visible = skyShown;
+      cloud.position.x += delta * 0.9;
+      if (cloud.position.x > this.skyBox.endX) {
+        cloud.position.x = this.skyBox.x;
+      }
+    }
+    this.showRanges();
+    this.showBodies();
     this.fitShadow();
     this.lampGrid?.update();
   }
 
-  /** A meadow's chunk is not drawn beyond its range of the camera (MEADOW_RANGE_M). */
-  private showMeadows(): void {
-    if (this.rig === null || this.softChunks.length === 0) {
+  /**
+   * Shows what is drawn only within a range of the camera (a meadow's
+   * chunk within MEADOW_RANGE_M, planting and its far version either side
+   * of FAR_TREE_M): Godot's visibility ranges, measured to where the
+   * chunk's pieces stand on average. Once shown or hidden, a chunk changes
+   * only when the camera passes the range by its margin.
+   */
+  private showRanges(): void {
+    if (this.rig === null || this.ranged.length === 0) {
       return;
     }
     const eye = this.fpv !== null ? this.fpv.position.clone() : this.rig.cameraPosition();
-    for (const c of this.softChunks) {
-      const centre = c.multimesh.userData.centre as Vector3;
-      c.multimesh.visible = centre.distanceTo(eye) <= Number(c.multimesh.userData.rangeEnd ?? Infinity);
+    for (const n of this.ranged) {
+      const d = (n.userData.centre as Vector3).distanceTo(eye);
+      const begin = Number(n.userData.rangeBegin ?? 0.0);
+      const end = Number(n.userData.rangeEnd ?? Infinity);
+      if (n.userData.ranged !== true) {
+        n.userData.ranged = true;
+        n.visible = d >= begin && d <= end;
+      } else if (n.visible) {
+        if (d > end + Number(n.userData.rangeEndMargin ?? 0.0) || d < begin - Number(n.userData.rangeBeginMargin ?? 0.0)) {
+          n.visible = false;
+        }
+      } else if (d <= end - Number(n.userData.rangeEndMargin ?? 0.0) && d >= begin + Number(n.userData.rangeBeginMargin ?? 0.0)) {
+        n.visible = true;
+      }
+    }
+  }
+
+  /**
+   * Shows each walker by its near parts or, beyond FAR_M, by its far body
+   * (a kit with one); riders are shown as their tram's distance says
+   * (riderLod).
+   */
+  private showBodies(): void {
+    const cam = this.fpv ?? this.camera;
+    if (cam === null) {
+      return;
+    }
+    const eye = new Vector3().setFromMatrixPosition(cam.matrixWorld);
+    const at = new Vector3();
+    for (const [id, person] of this.people) {
+      const node = this.nodes.get(id);
+      if (person.far === null || person.aboard !== null || node === undefined) {
+        continue;
+      }
+      const d = node.getWorldPosition(at).distanceTo(eye);
+      if (person.farShown ? d < FAR_M - 2.0 : d > FAR_M + 2.0) {
+        this.showFar(person, !person.farShown);
+      }
     }
   }
 
@@ -2009,17 +2898,19 @@ export class Pack3D extends StylePack {
     this.ambient.intensity = (k.ambient_energy as number) * (1.0 - 0.2 * this.skyRain) * ENERGY;
     haze.cityFogColor.value.copy(colour(colourLerp(k.fog as Rgb, overcast, grey)));
     const lit_ = this.lampsLit();
-    const lampEnergy = Number(this.style.lamp_energy ?? 2.4);
-    const tramGlows = new Set<number>();
-    for (const t of this.trams.values()) {
-      for (const g of t.glows) {
-        tramGlows.add(g);
-      }
+    if (this.streaks.length > 0) {
+      this.shadeStreaks();
     }
+    // A style whose glow is only for lit things (lamps, windows, neon) draws
+    // the glow pass only while they are lit.
+    if (this.style.glow_night_only === true) {
+      this.env.glow_enabled = lit_;
+    }
+    const lampEnergy = Number(this.style.lamp_energy ?? 2.4);
     for (const lamp of this.lamps) {
       // A dark lamp costs nothing: it is left out of the grid.
-      if (!tramGlows.has(lamp.index)) {
-        this.lampGrid?.setEnergy(lamp.index, lit_ ? lampEnergy * lamp.scale : 0.0);
+      if (lamp.kind !== "tram") {
+        this.lampGrid?.setEnergy(lamp.index, lit_ ? lampEnergy * lamp.scale * lamp.fade : 0.0);
       }
     }
     if (this.town !== null) {
@@ -2094,7 +2985,7 @@ export class Pack3D extends StylePack {
     if (sun === null || rig === null || !sun.castShadow) {
       return;
     }
-    const size = this.qualityLow ? 2048 : 4096;
+    const size = this.shadows.atlas;
     if (sun.shadow.mapSize.x !== size) {
       sun.shadow.mapSize.set(size, size);
       sun.shadow.map?.dispose();
@@ -2213,6 +3104,112 @@ export class Pack3D extends StylePack {
         this.setTimeOfDay(this.minutes);
       }
     }
+    if (this.style.rain_streaks === true) {
+      if (amount > 0.001 && this.streaks.length === 0 && !this.calm) {
+        this.makeStreaks();
+      }
+      this.shadeStreaks();
+    }
+    if (this.style.wet_ground === true) {
+      this.wetGround(amount);
+    }
+    if (amount > 0.15 !== this.umbrellasOpen) {
+      this.updateUmbrellas();
+    }
+  }
+
+  /** Paving and streets darken and turn glossy as they wet. */
+  private wetGround(amount: number): void {
+    if (this.wet.size === 0 && this.world !== null && amount > 0.001) {
+      for (const m of materialsUnder(this.world)) {
+        if (m instanceof MeshStandardMaterial && !this.wet.has(m) && WET_MATERIALS.some((w) => m.name.startsWith(w))) {
+          this.wet.set(m, [StylePack.original(m, "roughness", m.roughness), StylePack.original(m, "albedo", m.color.clone())]);
+        }
+      }
+    }
+    const k = clampf(amount, 0.0, 1.0);
+    const dry = { r: 0, g: 0, b: 0 };
+    for (const [m, was] of this.wet) {
+      m.roughness = lerpf(was[0], 0.1, k);
+      // Godot's Color.darkened, on the colour as the page shows it.
+      was[1].getRGB(dry, "srgb");
+      m.color.setRGB(dry.r * (1.0 - 0.3 * k), dry.g * (1.0 - 0.3 * k), dry.b * (1.0 - 0.3 * k), "srgb");
+    }
+  }
+
+  /** The materials rain wets, once it has (their dry roughness and colour kept). */
+  wetMaterials(): MeshStandardMaterial[] {
+    return [...this.wet.keys()];
+  }
+
+  /** The streaks as strong as the rain, and stronger after dark. */
+  private shadeStreaks(): void {
+    const night = this.minutes >= 0 && (this.minutes >= 1080 || this.minutes < 390);
+    this.streaksShown = this.rain > 0.1 && !this.calm;
+    this.streakTransparency = 1.0 - clampf(this.rain, 0.0, 1.0) * (night ? 0.85 : 0.35);
+    if (this.streakNode !== null) {
+      this.streakNode.visible = this.streaksShown;
+      (this.streakNode.material as ShaderMaterial).uniforms.cityStreak.value = 1.0 - this.streakTransparency;
+    }
+  }
+
+  /**
+   * A stretched glow on the ground under each lamp: the long reflection wet
+   * paving throws, turned toward the camera. Godot draws a quad a lamp and
+   * turns each every frame; here they are one instanced mesh, and each is
+   * turned where it is drawn, from where the camera stands.
+   */
+  private makeStreaks(): void {
+    const glow = colour(this.rgb(String(this.style.palette?.lamp_glow ?? "#FFE3A6")));
+    const quad = new PlaneGeometry(0.5, 3.0);
+    // Flat on the ground, its length along z (a QuadMesh facing up).
+    quad.rotateX(-Math.PI / 2);
+    const lamps = this.lamps.filter((lamp) => lamp.kind !== "tram");
+    const bases = new Float32Array(lamps.length * 3);
+    lamps.forEach((lamp, k) => {
+      const base = new Vector3(lamp.at.x, 0.03, lamp.at.z);
+      this.streaks.push(base);
+      bases.set([base.x, base.y, base.z], k * 3);
+    });
+    quad.setAttribute("cityBase", new InstancedBufferAttribute(bases, 3));
+    const m = flatOut(
+      new ShaderMaterial({
+        uniforms: { cityGlowColour: { value: glow }, cityStreak: { value: 0.0 } },
+        vertexShader: /* glsl */ `
+attribute vec3 cityBase;
+varying vec2 vUv;
+void main() {
+	vUv = uv;
+	// The streak runs from under the lamp toward the viewer.
+	vec2 toCam = normalize( cameraPosition.xz - cityBase.xz );
+	vec3 at = cityBase + vec3( toCam.x, 0.0, toCam.y ) * ( 1.5 + position.z ) + vec3( toCam.y, 0.0, - toCam.x ) * position.x;
+	gl_Position = projectionMatrix * viewMatrix * vec4( at, 1.0 );
+}`,
+        fragmentShader: /* glsl */ `
+uniform vec3 cityGlowColour;
+uniform float cityStreak;
+varying vec2 vUv;
+void main() {
+	// A radial gradient from the middle: 0.9 there, nothing at the edge.
+	float fade = 0.9 * ( 1.0 - clamp( distance( vUv, vec2( 0.5 ) ) / 0.5, 0.0, 1.0 ) );
+	gl_FragColor = vec4( cityGlowColour, fade * cityStreak );
+	#include <tonemapping_fragment>
+	#include <colorspace_fragment>
+}`,
+        blending: AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        side: DoubleSide,
+        fog: false,
+      }),
+    );
+    const node = unbatched(new InstancedMesh(quad, m, lamps.length));
+    node.name = "Streaks";
+    node.frustumCulled = false;
+    node.castShadow = false;
+    node.renderOrder = 4;
+    (this.world as Group).add(node);
+    this.streakNode = node;
   }
 
   /**
@@ -2247,6 +3244,7 @@ export class Pack3D extends StylePack {
     g.setAttribute("end", new BufferAttribute(ends, 1));
     const c = colour(this.rgb(String(this.style.palette?.rain ?? "#C8D6E4")));
     const m = new LineBasicMaterial({ color: c, transparent: true, opacity: 0.38, depthWrite: false, fog: false });
+    m.customProgramCacheKey = (): string => "city-rain";
     m.onBeforeCompile = (shader): void => {
       shader.uniforms.rainClock = this.rainUniforms.rainClock;
       shader.uniforms.rainBox = this.rainUniforms.rainBox;
@@ -2266,7 +3264,7 @@ export class Pack3D extends StylePack {
           `,
         );
     };
-    const node = unbatched(new LineSegments(g, m));
+    const node = unbatched(new LineSegments(g, flatOut(m)));
     node.name = "Rain";
     node.frustumCulled = false;
     node.renderOrder = 5;
@@ -2295,6 +3293,254 @@ export class Pack3D extends StylePack {
     box.w = reach;
   }
 
+  // ---- The map's base picture ----
+
+  /**
+   * Draws the district from straight above (see StylePack.requestMap): the
+   * page's renderer draws this pack's world once more, in the frame after
+   * the ask, through an orthographic camera over `extentM`, at `sizePx`,
+   * and the picture is copied off. For that one drawing the people, the
+   * rain and the cut-aways go, the roofs are on, and the light is the
+   * style's map time without rain, at its map exposure, with no haze and
+   * the sun's shadow over the whole district; straight after, the world is
+   * put back as it was. A request made while one waits replaces it; one
+   * answer comes. Godot draws it in a SubViewport sharing the world; a page
+   * has one canvas, which the map covers while it is open (the main view
+   * draws nothing then: see MapScreen.hold3d), so the picture is drawn on
+   * it and the canvas is given back its size.
+   */
+  override requestMap(extentM: Rect2, sizePx: Vec2): void {
+    if (this.world === null || this.parent === null) {
+      return;
+    }
+    const w = Math.max(Math.round(sizePx.x), 1);
+    const h = Math.max(Math.round(sizePx.y), 1);
+    const cam = new OrthographicCamera(-(extentM.h * (w / h)) / 2, (extentM.h * (w / h)) / 2, extentM.h / 2, -extentM.h / 2, 0.05, MAP_EYE_M + MAP_SHADOW_BELOW_M);
+    cam.name = "MapCamera";
+    cam.position.set(extentM.center().x, MAP_EYE_M, extentM.center().y);
+    // Straight down, with -Z (north) at the top of the picture.
+    cam.rotation.set(-Math.PI / 2, 0, 0);
+    cam.updateMatrixWorld(true);
+    this.mapView = { camera: cam, extent: extentM.clone() };
+    if (this.mapAsked === null) {
+      if (typeof requestAnimationFrame === "function") {
+        this.mapFrame = requestAnimationFrame(() => this.drawMap());
+      } else {
+        callDeferred(() => this.drawMap());
+      }
+    }
+    this.mapAsked = new Vec2(w, h);
+  }
+
+  /** Called with the world set up for the map, just before it is drawn (Godot's frame_pre_draw, for the tests). */
+  onMapDrawing: (() => void) | null = null;
+  /** The size of the map picture asked for and not yet drawn, or null. */
+  mapAsked: Vec2 | null = null;
+  /** The render's camera and extent while one waits. */
+  mapView: { camera: OrthographicCamera; extent: Rect2 } | null = null;
+  private mapFrame = 0;
+  /** What the render changed, as it was, to put back straight after (see hideForMap). */
+  private mapSaved: Dict | null = null;
+
+  /** Whether a waiting render can still be drawn: the pack is shown and staying, with its world. */
+  private mapLive(): boolean {
+    return this.mapAsked !== null && this.parent !== null && this.world !== null && this.mapView !== null;
+  }
+
+  /** Lets go of a waiting render without drawing it or answering. */
+  private dropMap(): void {
+    if (this.mapFrame !== 0 && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.mapFrame);
+    }
+    this.mapFrame = 0;
+    this.mapAsked = null;
+    this.mapView = null;
+    this.mapSaved = null;
+  }
+
+  /** The frame after the ask: the world set up for the map, drawn, copied, put back, and the answer given. */
+  private drawMap(): void {
+    this.mapFrame = 0;
+    if (!this.mapLive()) {
+      this.dropMap();
+      return;
+    }
+    this.hideForMap();
+    this.onMapDrawing?.();
+    this.takeMap();
+  }
+
+  /** Records what the render changes and sets the world up for the map. */
+  hideForMap(): void {
+    const shown = new Map<Object3D, boolean>();
+    const toHide: Object3D[] = [...this.nodes.values()];
+    if (this.rainNode !== null) {
+      toHide.push(this.rainNode);
+    }
+    for (const n of toHide) {
+      shown.set(n, n.visible);
+    }
+    const roofs: Dict[] = [];
+    for (const [id, shell] of this.shells) {
+      if (!(this.openIds.has(id) || shell.alpha !== shell.alphaTo || shell.alpha < 1)) {
+        continue;
+      }
+      roofs.push({
+        shell,
+        shown: shell.roof.visible,
+        alpha: shell.alpha,
+        sides: Object.values(shell.sides).map((side) => [side.full, side.full.visible, side.low, side.low.visible]),
+      });
+    }
+    const sun = this.sun;
+    this.mapSaved = {
+      shown,
+      roofs,
+      minutes: this.minutes,
+      rain: this.rain,
+      skyRain: this.skyRain,
+      sun: sun === null ? null : { pitch: this.sunPitch, yaw: this.sunYaw, colour: sun.color.clone(), intensity: sun.intensity, cast: sun.castShadow, shadowsOn: this.shadowsOn, position: sun.position.clone(), target: sun.target.position.clone(), shadow: [sun.shadow.camera.left, sun.shadow.camera.right, sun.shadow.camera.top, sun.shadow.camera.bottom, sun.shadow.camera.near, sun.shadow.camera.far] },
+      sky: this.sky === null ? null : { direction: this.sky.sunDirection.clone(), colour: this.sky.sunColour.clone() },
+      fog: haze.cityFogRange.value.clone(),
+      exposure: this.renderer?.toneMappingExposure ?? this.exposure,
+    };
+    // The light first: the rain it would be dimmed by goes, then the time.
+    this.setRain(0.0);
+    this.setTimeOfDay(this.mapMinutes());
+    for (const n of toHide) {
+      n.visible = false;
+    }
+    for (const r of roofs) {
+      const shell = r.shell as Shell;
+      shell.roof.visible = true;
+      shell.alpha = 1;
+      this.drawRoof(shell);
+      for (const side of r.sides as [Object3D, boolean, Object3D, boolean][]) {
+        side[0].visible = true;
+        side[2].visible = false;
+      }
+    }
+    // The camera is far above: the haze that sets the far city back would
+    // veil it all, and the sun's shadows reach over the whole district.
+    haze.cityFogRange.value.z = 0;
+    if (this.renderer !== null) {
+      this.renderer.toneMappingExposure = this.exposure * this.mapExposure();
+    }
+    if (sun !== null && this.mapView !== null) {
+      sun.castShadow = true;
+      const extent = this.mapView.extent;
+      const reach = Math.max(extent.w, extent.h) / 2 + 10;
+      const dir = this.sunDirection();
+      const focus = new Vector3(extent.center().x, 0, extent.center().y);
+      sun.target.position.copy(focus);
+      sun.position.copy(focus).addScaledVector(dir, -(reach + MAP_EYE_M));
+      const c = sun.shadow.camera;
+      c.left = -reach;
+      c.right = reach;
+      c.top = reach;
+      c.bottom = -reach;
+      c.near = 1;
+      c.far = reach * 2 + MAP_EYE_M + MAP_SHADOW_BELOW_M;
+      c.updateProjectionMatrix();
+      sun.updateMatrixWorld();
+      sun.target.updateMatrixWorld();
+    }
+  }
+
+  /** Draws the picture, copies it, puts the world back as it was, and answers. */
+  takeMap(): void {
+    if (!this.mapLive() || this.mapSaved === null) {
+      this.dropMap();
+      return;
+    }
+    const size = this.mapAsked as Vec2;
+    const view = this.mapView as { camera: OrthographicCamera; extent: Rect2 };
+    // Without a renderer nothing is drawn (the unit tests), and a canvas
+    // may give back no picture: the answer is then a plain stand-in of the
+    // size, which the host does not keep, so the next opening asks again.
+    let picture: MapPicture | null = null;
+    const renderer = this.renderer;
+    if (renderer !== null && typeof document !== "undefined") {
+      let root: Object3D = this;
+      while (root.parent !== null) {
+        root = root.parent;
+      }
+      const was = new Vector2();
+      renderer.getSize(was);
+      const ratio = renderer.getPixelRatio();
+      renderer.setPixelRatio(1);
+      renderer.setSize(size.x, size.y, false);
+      renderer.render(root, view.camera);
+      const canvas = document.createElement("canvas");
+      canvas.width = size.x;
+      canvas.height = size.y;
+      const g = canvas.getContext("2d");
+      if (g !== null) {
+        g.drawImage(renderer.domElement, 0, 0, size.x, size.y, 0, 0, size.x, size.y);
+        picture = { canvas, width: size.x, height: size.y, colour: "", standIn: false };
+      }
+      renderer.setPixelRatio(ratio);
+      renderer.setSize(was.x, was.y, false);
+    }
+    if (picture === null) {
+      picture = StylePack.standIn(plainPicture(size.x, size.y, String(this.style.map?.letterbox ?? MAP_LETTERBOX)));
+    }
+    this.restoreAfterMap();
+    this.dropMap();
+    this.mapReady.emit(picture);
+  }
+
+  /** Puts back everything hideForMap changed, as it was saved. */
+  restoreAfterMap(): void {
+    const saved = this.mapSaved;
+    if (saved === null) {
+      return;
+    }
+    this.setRain(saved.rain);
+    this.skyRain = saved.skyRain;
+    if (saved.minutes >= 0) {
+      this.setTimeOfDay(saved.minutes);
+    }
+    const sun = this.sun;
+    if (sun !== null && saved.sun !== null) {
+      this.sunPitch = saved.sun.pitch;
+      this.sunYaw = saved.sun.yaw;
+      sun.color.copy(saved.sun.colour);
+      sun.intensity = saved.sun.intensity;
+      sun.castShadow = saved.sun.cast;
+      this.shadowsOn = saved.sun.shadowsOn;
+      sun.position.copy(saved.sun.position);
+      sun.target.position.copy(saved.sun.target);
+      const c = sun.shadow.camera;
+      [c.left, c.right, c.top, c.bottom, c.near, c.far] = saved.sun.shadow;
+      c.updateProjectionMatrix();
+      sun.updateMatrixWorld();
+      sun.target.updateMatrixWorld();
+    }
+    if (this.sky !== null && saved.sky !== null) {
+      this.sky.sunDirection.copy(saved.sky.direction);
+      this.sky.sunColour.copy(saved.sky.colour);
+    }
+    haze.cityFogRange.value.copy(saved.fog);
+    if (this.renderer !== null) {
+      this.renderer.toneMappingExposure = saved.exposure;
+    }
+    for (const r of saved.roofs as Dict[]) {
+      const shell = r.shell as Shell;
+      shell.roof.visible = r.shown;
+      shell.alpha = r.alpha;
+      this.drawRoof(shell);
+      for (const side of r.sides as [Object3D, boolean, Object3D, boolean][]) {
+        side[0].visible = side[1];
+        side[2].visible = side[3];
+      }
+    }
+    for (const [n, on] of saved.shown as Map<Object3D, boolean>) {
+      n.visible = on;
+    }
+    this.mapSaved = null;
+  }
+
   override teardown(): void {
     // What the pack made for drawing is let go with it: the merged meshes
     // of what stood still, and the instanced copies' own buffers. The kit's
@@ -2306,11 +3552,19 @@ export class Pack3D extends StylePack {
         (node as Mesh).geometry.dispose();
       }
     });
+    this.dropMap();
     this.lampGrid?.dispose();
+    this.screen?.dispose();
+    this.screen = null;
+    for (const map of this.iconMaps.values()) {
+      map.dispose();
+    }
+    this.iconMaps.clear();
     super.teardown();
     this.screenFaces.clear();
     this.screenIdle = null;
     this.screenGlow = null;
+    this.screenLive = null;
     this.softChunks = [];
     this.people.clear();
     this.live.clear();
@@ -2321,6 +3575,20 @@ export class Pack3D extends StylePack {
     this.planted.clear();
     this.plantShadowAt = new Vec2(Infinity, Infinity);
     this.indoorRects = [];
+    this.umbrellasOpen = false;
+    this.streaks = [];
+    this.streakNode = null;
+    this.streaksShown = false;
+    this.streakTransparency = 1;
+    for (const [m, was] of this.wet) {
+      m.roughness = was[0];
+      m.color.copy(was[1]);
+    }
+    this.wet.clear();
+    this.clouds = [];
+    this.boats = [];
+    this.farPlanting.length = 0;
+    this.ranged.length = 0;
     this.lamps = [];
     this.lampGrid?.clear();
     this.roomRects.clear();
@@ -2347,6 +3615,14 @@ export class Pack3D extends StylePack {
     if (!this.bakedOnce && this.world !== null) {
       this.bakedOnce = true;
       this.baked = bake(this);
+    }
+    this.shadowQuality();
+    // A pack without antialiasing of its own draws at the project's, which
+    // is none; a pack with its own sets it after this.
+    if (this.screen !== null) {
+      this.screen.msaa = MSAA_DISABLED;
+      this.screen.fxaa = false;
+      this.screen.attach(this);
     }
     this.applyLook();
   }
@@ -2542,7 +3818,7 @@ export class Pack3D extends StylePack {
     for (let k = 0; k < 3; k++) {
       const at = new Vector3((-length * (1.0 + 2.0 * k)) / 6.0, floorM + 1.9, 0);
       t.glowAt.push(at);
-      t.glows.push(this.addLamp(at, TRAM_GLOW_RANGE_M, { r: 1.0, g: 0.86, b: 0.64 }, id));
+      t.glows.push(this.addLamp(at, TRAM_GLOW_RANGE_M, { r: 1.0, g: 0.86, b: 0.64 }, id, "tram"));
     }
     this.trams.set(id, t);
     this.lightTram(t);
@@ -2616,6 +3892,11 @@ export class Pack3D extends StylePack {
     node.position.set(localCm.x / 100.0, floorM, -localCm.y / 100.0);
     node.rotation.set(0, -Math.PI / 2.0, 0);
     node.scale.set(1, 1, 1);
+    // Nobody holds an umbrella up inside.
+    const rider = this.people.get(id);
+    if (rider !== undefined) {
+      this.showUmbrella(rider, false);
+    }
     this.hideStatus(id);
     this.rideCheaply(id, true);
     this.poseOnce(id);
@@ -2667,13 +3948,14 @@ export class Pack3D extends StylePack {
     if (person === undefined) {
       return;
     }
+    const body = Pack3D.bodyOf(person);
     if (on && person.castBefore === null) {
-      person.castBefore = person.drawn.map((m) => m.castShadow);
-      for (const m of person.drawn) {
+      person.castBefore = body.map((m) => m.castShadow);
+      for (const m of body) {
         m.castShadow = false;
       }
     } else if (!on && person.castBefore !== null) {
-      person.drawn.forEach((m, k) => {
+      body.forEach((m, k) => {
         m.castShadow = person.castBefore?.[k] ?? true;
       });
       person.castBefore = null;
@@ -2681,15 +3963,26 @@ export class Pack3D extends StylePack {
   }
 
   /**
-   * Shows rider `id` as its tram's distance asks: in a tram further off
-   * than RIDER_FAR_M (`far` true) a kit with no far body sheds the rider's
-   * small parts (FAR_SHED); nearer (`far` false), or off the tram (`far`
-   * null), they show as they did. (A kit with a far body draws its riders
-   * by that body alone when far: with the styles that have one, W2.)
+   * Shows rider `id`, where its kit has a far body, by that body alone when
+   * its tram is further off than RIDER_FAR_M (`far` true) or by its near
+   * parts (`far` false), as animateVehicles finds the tram. With `far` null
+   * (off the tram) it takes the walkers' rule again: its near parts up to
+   * FAR_M, its far body beyond. A kit with no far body sheds the rider's
+   * small parts (FAR_SHED) in a far tram instead.
    */
   private riderLod(id: string, far: boolean | null): void {
     const person = this.people.get(id);
     if (person === undefined) {
+      return;
+    }
+    if (person.far !== null) {
+      person.aboard = far;
+      // Aboard, the far body shows from any distance its tram says; off it,
+      // from FAR_M again.
+      person.far.node.userData.rangeBegin = far !== null ? 0.0 : FAR_M;
+      if (far !== null) {
+        this.showFar(person, far);
+      }
       return;
     }
     const shed = far === true;
@@ -2725,27 +4018,41 @@ export class Pack3D extends StylePack {
       return;
     }
     const opacity = person.drawn.length > 0 ? opacityOf(person.drawn[0]) : 1;
-    for (const m of person.drawn) {
+    for (const m of Pack3D.bodyOf(person)) {
       if (m.userData.drawn === true) {
         m.removeFromParent();
       }
     }
-    const nodes = meshNodes(person.model, true);
-    for (const node of nodes) {
+    // What a style drew round the body goes with it, and is drawn anew.
+    for (const m of [...person.lines, ...(person.far?.lines ?? [])]) {
+      m.removeFromParent();
+    }
+    person.lines = [];
+    for (const node of meshNodes(person.model, true)) {
       for (const surface of surfacesOf(node)) {
         surface.layers.set(0);
       }
     }
-    person.drawn = drawMerged(shownSurfaces(nodes), String(person.model.userData.scenePath ?? "person"));
+    const open = person.umbrella?.node.userData.open === true;
+    if (person.umbrella !== null) {
+      person.umbrella.node.visible = open;
+    }
+    person.far = null;
+    person.umbrella = null;
+    this.drawPerson(person);
+    if (person.umbrella !== null) {
+      this.showUmbrella(person, open);
+    }
+    const body = Pack3D.bodyOf(person);
     if (person.castBefore !== null) {
       // Riding: no shadow aboard, and casting again once off.
-      person.castBefore = person.drawn.map(() => true);
-      for (const m of person.drawn) {
+      person.castBefore = body.map(() => true);
+      for (const m of body) {
         m.castShadow = false;
       }
     }
     if (opacity < 1) {
-      setOpacity(person.drawn, opacity);
+      this.fadeBody(person, opacity);
     }
   }
 
@@ -2754,7 +4061,11 @@ export class Pack3D extends StylePack {
    * through the tram's roof: it is hidden while it rides.
    */
   private hideStatus(id: string): void {
-    this.people.get(id)?.glyph.show(false);
+    const person = this.people.get(id);
+    if (person !== undefined) {
+      person.icon.visible = false;
+      person.glyph.show(false);
+    }
   }
 
   override setDoors(id: string, open: boolean): void {
@@ -2932,7 +4243,7 @@ export class Pack3D extends StylePack {
     const person = this.people.get(id);
     if (person !== undefined) {
       // Godot shows the greater of its two transparencies: the lesser opacity.
-      setOpacity(person.drawn, Math.min(person.own, opacity));
+      this.fadeBody(person, Math.min(person.own, opacity));
     }
   }
 

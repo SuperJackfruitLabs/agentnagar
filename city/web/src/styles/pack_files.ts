@@ -6,11 +6,13 @@
 // lists are one. It imports nothing, so the build's own script can read it.
 
 /**
- * Every kit piece of `style` a 3D pack loads, as paths under the pack's
- * folder: the occupants' models, the seats' furniture, the rooms' floor
- * tiles, the props' pieces, the paving, lawn and path tiles, and the pieces
- * its town asks for by name (`townPieces`; a bare name lives under
- * `kitPrefix`).
+ * Every file of `style` a 3D pack loads, as paths under the pack's folder:
+ * the occupants' models, the seats' furniture, the rooms' floor tiles, the
+ * props' pieces, the paving, lawn and path tiles, the clouds and the boat,
+ * the presence icons, and what the pack itself asks for by name
+ * (`townPieces`: its town's pieces, the far versions its kit has of its
+ * planting, its face atlases; a bare name is a kit piece under `kitPrefix`,
+ * a name with a folder a path as it stands).
  */
 export function packFiles(style: Record<string, any>, kitPrefix: string, townPieces: readonly string[]): string[] {
   const out = new Set<string>();
@@ -55,6 +57,15 @@ export function packFiles(style: Record<string, any>, kitPrefix: string, townPie
     piece(style.lawn.tile);
   }
   piece((style.paths ?? { tile: "path" }).tile);
+  for (const v of style.clouds ?? []) {
+    glb(v);
+  }
+  glb(style.boat);
+  for (const entry of Object.values(style.headlines ?? {}) as Record<string, any>[]) {
+    if (typeof entry.icon === "string") {
+      out.add(entry.icon);
+    }
+  }
   for (const name of townPieces) {
     piece(name);
   }

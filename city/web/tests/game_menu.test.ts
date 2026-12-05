@@ -8,7 +8,7 @@
 // pushed into the viewport goes through main.ts's `dispatch` (or, for a
 // stack with no main, the stack's own steps in the same order). A page
 // cannot close itself, so the menu's Quit is never shown, as in Godot's
-// web build; the map is W5's, so the menu's Map stays hidden for now. The
+// web build. The
 // skin's colours and the panel's place are ui.css's, which a page here
 // does not compute: the port asks what the screen sets and the skin
 // carries. What needs a 2D pack drawn is noted where it would stand.
@@ -119,8 +119,7 @@ test("the menu holds every action in order and hides the unbuilt ones", async ()
   main.router.handle(esc());
   const m = main.stack.top() as GameMenu;
   expect(m.buttons.map((b) => b.name), "all seven, in order").toEqual(["Resume", "Map", "Visual style", "Settings", "About", "Quit to title", "Quit"]);
-  // Godot: "the map is there". The map is W5's: hidden until then.
-  expect(m.actionButton("Map").hidden, "the map is not in this build").toBe(true);
+  expect(!m.actionButton("Map").hidden, "the map is there").toBe(true);
   expect(!m.actionButton("Settings").hidden, "the settings screen is built").toBe(true);
   expect(!m.actionButton("Quit to title").hidden, "the title screen is built").toBe(true);
   // A page is always "web": Quit is never shown.
@@ -167,14 +166,13 @@ test("resume closes the menu", async () => {
   expect(main.router.worldEnabled, "world input back").toBe(true);
 });
 
-// With the map hidden (W5), down from Resume is Visual style.
 test("the menu is driven by the d pad", async () => {
   const main = await booted();
   main.router.handle(esc());
   const m = main.stack.top() as GameMenu;
   expect(document.activeElement, "Resume focused").toBe(m.actionButton("Resume"));
   main.dispatch(pad(JOY.DOWN));
-  expect(document.activeElement, "down to the next action shown (the map is not in this build)").toBe(m.actionButton("Visual style"));
+  expect(document.activeElement, "down to the map").toBe(m.actionButton("Map"));
   main.dispatch(pad(JOY.UP));
   expect(document.activeElement, "and back up").toBe(m.actionButton("Resume"));
 });

@@ -9,14 +9,10 @@
 //
 // Godot boots main.gd on lowpoly_tropical; here main.ts boots in the test's
 // page on the voxel pack, the only style this build has, as a test run does
-// (no title: `forTool`). Godot's overlay (PanelScreen) is the displays'
-// phase's: where Godot holds a test to the overlay on the stack, it is held
-// here to what main.ts does in its place (`Main.onReadBegan`): a read sets
-// `main.readingShown` until the reading ends, and a notice names what is
-// read or inspected. What the overlay itself shows (its sample notices) is
-// not held. Not ported: test_pixel_art_marks_the_seat_ahead_and_offers_it,
-// which needs the pixel art style.
+// (no title: `forTool`).
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { CityWorld } from "../src/core/city_world";
 import { FpvCamera } from "../src/core/fpv_camera";
@@ -31,9 +27,10 @@ import type { PlayerWorld } from "../src/core/player";
 import { Player } from "../src/core/player";
 import { InputGlyphs } from "../src/core/ui/input_glyphs";
 import { RebindScreen } from "../src/core/ui/screens/rebind";
+import { PanelScreen } from "../src/core/ui/panel_screen";
 import { StylePack } from "../src/styles/style_pack";
 import { Main } from "../src/main";
-import { bootedMainInPage, cityModule } from "./suite";
+import { DISTRICT, bootedMainInPage, cityModule } from "./suite";
 
 const NOTICEBOARD = "placement:square-noticeboard";
 const FOUNTAIN = "placement:square-fountain";
@@ -49,6 +46,11 @@ async function booted(args: string[]): Promise<Main> {
   RebindScreen.forgetDefaults();
   const main = await bootedMainInPage(args, { forTool: true });
   expect(!main.hud.errorShown(), "booted").toBe(true);
+  // The district's sample panels, read beside its manifest as the page's
+  // boot reads them (Godot's set_fixture_dir).
+  for (const name of ["panels/guild-hall.json", "panels/library-shelves.json", "panels/square-notices.json"]) {
+    (main.driver.world as CityWorld).setFixtureFile(name, readFileSync(join(DISTRICT, name), "utf8"));
+  }
   return main;
 }
 
@@ -141,11 +143,6 @@ function thing(main: Main, id: string): Dict {
 
 function prompt(main: Main): string {
   return main.hud.prompt.hidden ? "" : (main.hud.promptLabel.textContent ?? "");
-}
-
-/** The last notice's text, or "". */
-function lastNotice(main: Main): string {
-  return main.hud.notices.at(-1)?.text ?? "";
 }
 
 /** Passes a world's calls through, noting each command sent. */
@@ -585,9 +582,7 @@ test("a room seat is sat on through use", async () => {
 /**
  * Read at the noticeboard: a Use read and the overlay, with its sample
  * content; out of reach, the walk first and the overlay on arrival.
- * Inspect sends nothing and opens the overlay. The overlay is held to
- * Main.onReadBegan (the reading shown, and the notice naming what is
- * inspected); its sample content is not held.
+ * Inspect sends nothing and opens the overlay.
  */
 test("reading and inspecting open the overlay", async () => {
   const main = await booted(["--crowd=0", "--style=" + STYLE]);
@@ -601,16 +596,21 @@ test("reading and inspecting open the overlay", async () => {
   main.interaction.act(it.candidateOf(board, 0), 0);
   expect(types(sent), "out of reach: the walk first").toEqual(["Go"]);
   expect(main.stack.top(), "no overlay yet").toBe(main.hud);
-  expect(main.readingShown, "no overlay yet").toBe("");
   for (let i = 0; i < 40; i++) {
     tick(main);
-    if (main.readingShown !== "") {
+    if (main.stack.top() instanceof PanelScreen) {
       break;
     }
   }
   expect(types(sent), "then Use").toEqual(["Go", "Use"]);
   expect(sent[sent.length - 1].capability, "reading").toBe("read");
-  expect(main.readingShown, "the overlay opens on arrival").toBe(NOTICEBOARD);
+  const top = main.stack.top();
+  expect(top instanceof PanelScreen, "the overlay opens on arrival").toBe(true);
+  if (top instanceof PanelScreen) {
+    const text = top.text();
+    expect(text.includes("Sample") && text.includes("v0.0.3") && text.includes("Noticeboard"), "its sample notices: " + text).toBe(true);
+    main.stack.pop();
+  }
   tick(main);
   expect((main.player.view.using ?? {}).capability, "the core has it reading").toBe("read");
   frames(main, 0.05);
@@ -621,7 +621,8 @@ test("reading and inspecting open the overlay", async () => {
   main.interaction.act(it.candidateOf(tree, -1), 0);
   expect(sent, "inspecting sends nothing").toEqual([]);
   const name = String(StylePack.kinds()["street-tree"].name);
-  expect(lastNotice(main).includes("Inspecting " + name.toLowerCase()), "the overlay names it: " + lastNotice(main)).toBe(true);
+  const card = main.stack.top();
+  expect(card instanceof PanelScreen && card.text().includes(name), "the overlay names it").toBe(true);
 });
 
 // ---- Review round 1 ----
@@ -831,8 +832,7 @@ function loneTree(main: Main): [Dict, Vec2] | null {
  * A tap or click on something that offers only Inspect (a tree, a lamp, a
  * block's lot) walks there, as on open ground: a click to walk past a
  * tree must walk. Inspect stays reachable: the act button on the tree
- * ahead, and E cycling to it on something usable. The overlay is held to
- * the notice Main.onReadBegan gives in its place.
+ * ahead, and E cycling to it on something usable.
  */
 test("a tap on an inspect only thing walks and inspect stays reachable", async () => {
   const main = await booted(["--crowd=0", "--style=" + STYLE]);
@@ -851,7 +851,7 @@ test("a tap on an inspect only thing walks and inspect stays reachable", async (
   expect(tapped.length === 1 && tapped[0].target === tree.target, "the tap lands on the tree").toBe(true);
   main.hud.dismissNotices();
   main.onWalkTo((main.host.pack as StylePack).screenAt(tree.pos) as Vec2);
-  expect(!main.hud.notices.some((n) => n.text.startsWith("Inspecting")), "a tap on the tree opens no overlay").toBe(true);
+  expect(!(main.stack.top() instanceof PanelScreen), "a tap on the tree opens no overlay").toBe(true);
   expect(types(sent), "it walks there").toEqual(["Go"]);
   for (let i = 0; i < 40; i++) {
     tick(main);
@@ -867,8 +867,12 @@ test("a tap on an inspect only thing walks and inspect stays reachable", async (
   sent.length = 0;
   main.interactNow();
   const name = String(StylePack.kinds()["street-tree"].name);
-  expect(lastNotice(main).includes("Inspecting " + name.toLowerCase()), "A inspects the tree: " + lastNotice(main)).toBe(true);
+  const card = main.stack.top();
+  expect(card instanceof PanelScreen && card.text().includes(name), "A inspects the tree").toBe(true);
   expect(sent, "inspecting sends nothing").toEqual([]);
+  if (main.stack.top() instanceof PanelScreen) {
+    main.stack.pop();
+  }
   // On something usable, E steps round to Inspect.
   const board = thing(main, NOTICEBOARD);
   const stand: Dict = board.anchors.filter((a: Dict) => a.type === "stand")[0];
@@ -886,7 +890,8 @@ test("a tap on an inspect only thing walks and inspect stays reachable", async (
   }
   expect(prompt(main), "E steps round to Inspect").toBe("Inspect");
   main.interactNow();
-  expect(lastNotice(main).includes("Inspecting noticeboard"), "A inspects the noticeboard: " + lastNotice(main)).toBe(true);
+  const board_ = main.stack.top();
+  expect(board_ instanceof PanelScreen && board_.text().includes("Noticeboard"), "A inspects the noticeboard").toBe(true);
 });
 
 /**

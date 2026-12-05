@@ -13,11 +13,11 @@
 // by the style pack shown. Every feed is a fixture, and the fixture notice
 // says so on screen.
 //
-// Not here yet, each with the phase that brings it: the map and the
-// displays' panels (W5: reading and inspecting hand over at `onReadBegan`);
-// the station computer (W6: using a workstation hands over at
-// `onUseBegan`). An option or a key that asks for one of them says so on
-// screen.
+// The map opens over play, the game menu or the title, and the displays
+// show their panels in the world at three distances and in the overlay;
+// reading one opens its overlay once the core has the player reading. Using
+// a workstation opens the station computer on the sample station, whose
+// recording is fetched the first time a computer opens.
 
 import "./core/ui/ui.css";
 import { CustomToneMapping, PCFShadowMap, SRGBColorSpace, Scene, Vector3, WebGLRenderer } from "three";
@@ -31,18 +31,26 @@ import { Vec2, degToRad, fposmod, radToDeg } from "./core/gd";
 import type { InputEvent } from "./core/input_router";
 import { InputRouter, KEY, PadReader, fromKeyboard, fromMouseButton } from "./core/input_router";
 import { Interact } from "./core/interact";
-import type { PanelHandle } from "./core/interaction_controller";
 import { InteractionController } from "./core/interaction_controller";
 import { Motion } from "./core/motion";
+import { MapModel } from "./core/map/map_model";
+import { MapScreen } from "./core/map/map_screen";
+import { MapTheme } from "./core/map/map_theme";
 import { NavQuery } from "./core/nav_query";
 import { Player } from "./core/player";
 import * as CityPaths from "./core/paths";
 import { SceneModel } from "./core/scene_model";
+import { ComputerScreen } from "./core/station/computer_screen";
+import type { Desk } from "./core/station/computer_screen";
 import { StationMonitor, usersByTarget } from "./core/station/monitor";
+import { SampleSource, TimerClock, loadSampleFiles } from "./core/station/sample_source";
+import { DESKTOP_ONLY_NOTE } from "./core/station/source";
+import type { StationSource } from "./core/station/source";
 import { StyleHost } from "./core/style_host";
 import { TramTimes } from "./core/tram_times";
 import { DevPanel } from "./core/ui/dev_panel";
 import { InputGlyphs } from "./core/ui/input_glyphs";
+import { PanelScreen } from "./core/ui/panel_screen";
 import { PlayHud } from "./core/ui/play_hud";
 import type { Screen } from "./core/ui/screen";
 import { ScreenStack } from "./core/ui/screen_stack";
@@ -58,7 +66,12 @@ import { UiTheme } from "./core/ui/ui_theme";
 import { WorldDriver } from "./core/world_driver";
 import { Pack3D } from "./styles/pack_3d";
 import { StylePack, WALK_CM_S } from "./styles/style_pack";
+import { AnimeCelPack } from "./styles/anime_cel/pack";
+import { LowpolyTropicalPack } from "./styles/lowpoly_tropical/pack";
+import { NeonNoirPack } from "./styles/neon_noir/pack";
+import { SolarpunkPack } from "./styles/solarpunk/pack";
 import { VoxelPack } from "./styles/voxel/pack";
+import { PixelArtPack } from "./styles/pixel_art/pack";
 
 const BUILD_HINT = "The city's world module is not built.\nRun: city/scripts/build-web.sh\nthen reload this page.";
 /** The sample panels the district's displays show, beside its manifest. */
@@ -67,11 +80,9 @@ const PANELS = ["panels/guild-hall.json", "panels/library-shelves.json", "panels
 const LONGEST_FRAME_S = 0.5;
 /** How long the camera takes to fly down from the title (StylePack.FLIGHT_S). */
 const FLIGHT_S = 1.2;
+/** How long a spectator's view glides to a place the map's Go chose; calm mode cuts. */
+const MAP_FLIGHT_S = 0.6;
 /** What a later phase brings, said when it is asked for. */
-const MAP_LATER = "The map is not in this build yet.";
-const STATION_LATER = "The station computer is not in this build yet.";
-/** Said where the overlay would open (W5 brings it). */
-const PANEL_LATER = "The display's panel is not in this build yet.";
 export const FPV_2D_NOTE = "First-person view is available in the 3D styles.";
 /**
  * How long a player stands still on the platform it stepped onto before
@@ -88,7 +99,32 @@ export class Main {
   model = new SceneModel();
   motion = new Motion();
   host = new StyleHost();
+  /** The station computer while it is open, else null. */
+  computer: ComputerScreen | null = null;
+  /** What every workstation's screen shows in the city: idle, in use, or the player's own computer (see StationMonitor). */
   monitor = new StationMonitor();
+  /**
+   * Where the station computer's stations come from, as last chosen
+   * (main.gd's `station_source`): Sample station, made once and kept so it
+   * remembers what the player did to it; null until its recording is in.
+   */
+  stationSourceNow: StationSource | null = null;
+  /**
+   * Reads a file of the sample station's recording, by its path in the
+   * Godot project (`sample_station/station.json`): fetched from beside the
+   * page, never before the first computer opens. Tests give their own.
+   */
+  readStationFile: (path: string) => Promise<Uint8Array | null> = async (path) => {
+    try {
+      const r = await fetch(CityPaths.base() + path);
+      return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    } catch {
+      return null;
+    }
+  };
+  /** How long the recording took to come, in milliseconds, and how many bytes it was (-1 until it has). */
+  stationLoadMs = -1;
+  stationLoadBytes = -1;
   settings: Settings;
   glyphs = new InputGlyphs();
   readonly stack: ScreenStack;
@@ -139,8 +175,6 @@ export class Main {
   private stoodS = 0.0;
   /** Whether the player was on the ground as of the last projection. */
   private onGround = false;
-  /** The latest projection of the viewer shown. */
-  private lastProjection: Dict = {};
   /** The last prompt given to the HUD, so it changes only when its text, button, "more" hint or device does. */
   private promptShown = "";
   /**
@@ -148,10 +182,14 @@ export class Main {
    * by the core or by its own prediction: each turning away is told once.
    */
   private turnedAwayTold = "";
-  /** What the overlay shows while it is open (the stand-in for W5's panel), or "". */
-  readingShown = "";
-  /** What the station computer would show while it is open (the stand-in for W6's), or "". */
-  usingShown = "";
+  /** Whether a style's files are being fetched for a switch (one switch at a time). */
+  private switching = false;
+  /** The map while it is open, else null or closed. */
+  map: MapScreen | null = null;
+  /** The latest projection of the viewer shown, for the map's counts of people inside and for who sits at a desk. */
+  lastProjection: Dict = {};
+  /** Whether the main view draws no 3D (the map holds it off while it covers the window). */
+  disable3d = false;
 
   // In play, a projection lands over frames (see WorldDriver.frame), one
   // stage a frame after it arrives: the model takes it, the scene takes the
@@ -164,6 +202,10 @@ export class Main {
   private lastDrawn = 0;
   private frames = 0;
   private wheel = 0;
+  /** The view the computer's backdrop replaced (see StylePack.settleView). */
+  private viewBeforeComputer: unknown = null;
+  /** Watch mode's hold: where the watcher stood and who sat at the desk watched, as it opened; {} when not watching. */
+  private watching: Dict = {};
   /** The player that left on Quit to title, still walking out; joining waits for them to go. */
   private departing = "";
   private joinWaiting = false;
@@ -234,6 +276,11 @@ export class Main {
     this.startInterface();
     this.host.stylesUrl = CityPaths.stylesDir();
     this.host.register("voxel", () => new VoxelPack());
+    this.host.register("pixel_art", () => new PixelArtPack());
+    this.host.register("lowpoly_tropical", () => new LowpolyTropicalPack());
+    this.host.register("anime_cel", () => new AnimeCelPack());
+    this.host.register("solarpunk", () => new SolarpunkPack());
+    this.host.register("neon_noir", () => new NeonNoirPack());
 
     // Everything the page needs is asked for at once; the world loads while
     // the pack's pieces come down.
@@ -348,7 +395,8 @@ export class Main {
     this.interaction.use_ended.connect((target) => this.onUseEnded(target));
     this.interaction.watch_requested.connect((target) => this.onWatchRequested(target));
     this.interaction.watchGate = (target): boolean => this.mayWatch(target);
-    this.interaction.panelOpener = (target, reading): PanelHandle | null => this.onReadBegan(target, reading);
+    // Every style draws the displays' panels on their surfaces.
+    this.host.surfaces = this.interaction.displays();
     this.driver.setSpeed(options.speed);
     return true;
   }
@@ -411,6 +459,9 @@ export class Main {
     if (options.open_menu && !title) {
       this.openMenu();
     }
+    if (options.map) {
+      this.openMap(options.place);
+    }
     return true;
   }
 
@@ -431,6 +482,7 @@ export class Main {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     renderer.info.autoReset = false;
+    this.host.renderer = renderer;
     return true;
   }
 
@@ -525,7 +577,7 @@ export class Main {
     r.style_step.connect((d) => dev.stepStyle(d));
     r.zoom.connect((d) => this.host.pack?.zoomStep(d));
     r.menu.connect(() => this.onMenu());
-    r.map.connect(() => this.hud.notify(MAP_LATER));
+    r.map.connect(() => this.onMapIntent());
     r.dev_panel.connect(() => dev.toggle());
     r.toggle_fpv.connect(() => this.toggleFpv());
     r.walk_to.connect((at) => this.onWalkTo(at));
@@ -542,11 +594,7 @@ export class Main {
     dev.step_requested.connect(() => this.driver.stepOnce());
     dev.speed_changed.connect((x) => this.driver.setSpeed(x));
     dev.open_all_toggled.connect((on) => (this.host.openAll = on));
-    dev.roofs_toggled.connect((on) => {
-      this.host.setRoofsOn(on);
-      // Inside in first person the ceiling is overhead, so roofs stay.
-      this.host.pack?.setKeepRoofs(on || this.firstPerson());
-    });
+    dev.roofs_toggled.connect((on) => this.host.setRoofsOn(on));
     dev.camera_requested.connect((p) => this.onCamera(p));
     dev.note.connect((text) => this.hud.notify(text));
   }
@@ -597,14 +645,14 @@ export class Main {
     if (!this.router.worldEnabled && this.host.pack !== null) {
       this.host.pack.endDrag();
     }
-    if (top === this.hud && this.firstPerson()) {
+    if (top === this.hud && this.host.firstPerson) {
       this.captureMouse(true);
     }
   }
 
   /** A camera preset is an overhead view: asking for one leaves first person. */
   private onCamera(preset: string): void {
-    if (this.firstPerson()) {
+    if (this.host.firstPerson) {
       this.leaveFpv();
     }
     this.host.setCamera(preset);
@@ -616,13 +664,10 @@ export class Main {
     const menu = new GameMenu();
     this.menu = menu;
     menu.resume.connect(() => this.closeScreen(menu));
-    menu.open_map.connect(() => this.hud.notify(MAP_LATER));
+    menu.open_map.connect(() => this.openMap());
     menu.open_style.connect(() => this.openStylePicker());
     menu.open_settings.connect(() => this.openSettings());
     menu.open_about.connect(() => this.openAbout());
-    // The map is the next phase's (W5): its button stays hidden, as
-    // Godot's does where the map cannot open.
-    menu.mapAvailable = false;
     menu.settingsAvailable = true;
     menu.titleAvailable = true;
     menu.quit_to_title.connect(() => this.quitToTitle());
@@ -648,8 +693,10 @@ export class Main {
     screen.settings = this.settings;
     screen.startPage = page;
     screen.open_look.connect(() => this.openLook());
-    screen.disconnect_requested.connect(() => this.hud.notify(STATION_LATER));
-    screen.console_requested.connect(() => this.hud.notify(STATION_LATER));
+    // Disconnect and the console are live mode's, which signs in only in
+    // the desktop app: the web says so, as the Godot client's web package does.
+    screen.disconnect_requested.connect(() => this.hud.notify(DESKTOP_ONLY_NOTE));
+    screen.console_requested.connect(() => this.hud.notify(DESKTOP_ONLY_NOTE));
     this.stack.push(screen);
     return screen;
   }
@@ -686,11 +733,28 @@ export class Main {
    * does: see StyleHost.prepare).
    */
   async switchStyle(dir: string): Promise<void> {
-    if (this.host.assetsOf(dir) === null && this.canvas !== null) {
-      await this.host.prepare(dir);
+    if (this.switching) {
+      return;
     }
-    this.loadFonts(dir);
-    this.activate(dir);
+    this.switching = true;
+    try {
+      if (this.host.assetsOf(dir) === null && this.canvas !== null) {
+        const failed = await this.host.prepare(dir);
+        if (failed.size > 0) {
+          this.hud.showError(
+            "Some of the style's files did not load:\n" +
+              [...failed]
+                .slice(0, 8)
+                .map(([path, why]) => `${path}: ${why}`)
+                .join("\n"),
+          );
+        }
+      }
+      this.loadFonts(dir);
+      this.activate(dir);
+    } finally {
+      this.switching = false;
+    }
   }
 
   // ---- The title ----
@@ -700,10 +764,8 @@ export class Main {
     this.hud.setVisible(false);
     const title = new TitleScreen();
     this.title = title;
-    // The map is the next phase's (W5); Map & read stays hidden, as it
-    // does in Godot where the map cannot open.
-    title.mapAvailable = false;
     title.explore.connect(() => this.explore());
+    title.map_and_read.connect(() => this.openMap());
     title.open_settings.connect(() => this.openSettings());
     title.open_about.connect(() => this.openAbout());
     this.stack.push(title);
@@ -836,7 +898,7 @@ export class Main {
    * camera drifting behind it.
    */
   quitToTitle(): void {
-    if (this.firstPerson()) {
+    if (this.host.firstPerson) {
       this.leaveFpv();
     }
     if (this.player.id !== "") {
@@ -947,6 +1009,25 @@ export class Main {
   };
 
   /**
+   * The desk a use or "Look at screen" target is (InteractionController's
+   * `desk_of`): {target, kind, binding}, the binding a placement's own
+   * from the manifest ({} for a hot desk).
+   */
+  deskOf(target: Dict): Desk {
+    return this.interaction.deskOf(target) as Desk;
+  }
+
+  /**
+   * The player stands up from the computer (Player.stop_using, then
+   * InteractionController.offer_reopen for `target`): the player
+   * controller's, from W3, which sends StopUsing through its own path.
+   */
+  stopUsingAt(target: string): void {
+    this.player.stopUsing();
+    this.interaction.offerReopen(target);
+  }
+
+  /**
    * Watches `v`'s view in the style shown now, without rebuilding it: the
    * title's public view and the player's own differ only by the player.
    */
@@ -973,7 +1054,7 @@ export class Main {
     player.speed = this.driver.paused ? 0.0 : this.driver.speed;
     let steer = new Vec2();
     if (pack !== null && !this.router.steering.isZero()) {
-      steer = this.firstPerson() ? this.fpvSteer(this.router.steering) : pack.groundDirection(this.router.steering);
+      steer = this.host.firstPerson ? this.fpvSteer(this.router.steering) : pack.groundDirection(this.router.steering);
     }
     const trail = this.motion.has(player.id) ? this.motion.sample(player.id, this.shownTime()) : null;
     const at = player.predict(delta, steer, this.nav as NavQuery, trail !== null ? trail.pos : null);
@@ -985,13 +1066,191 @@ export class Main {
     const stride = player.following ? this.motion.pace(player.id) * player.speed : WALK_CM_S * player.speed;
     const rest: string = this.model.occupants.get(player.id)?.pose ?? "standing";
     this.host.placeAvatar(at, dir, walking ? "walking" : rest === "walking" ? "standing" : rest, stride);
-    if (walking && pack !== null && !this.firstPerson()) {
+    if (walking && pack !== null && !this.host.firstPerson) {
       pack.keepInView(at, delta);
     }
     this.hud.setPlayer(player.status(), player.observer);
-    if (this.firstPerson()) {
+    if (this.host.firstPerson) {
       pack?.fpvFollow(at);
     }
+  }
+
+  // ---- The map ----
+
+  /**
+   * Opens the map over whatever is on top (play, the game menu or the
+   * title), with `placeId` (a facility or a room) selected when given. It
+   * shows the latest projection's counts and where the player, or the
+   * viewer followed, is now.
+   */
+  openMap(placeId = ""): void {
+    if (this.host.pack === null || Object.keys(this.manifest).length === 0 || this.mapOpen()) {
+      return;
+    }
+    if (this.host.firstPerson) {
+      this.captureMouse(false);
+    }
+    const map = new MapScreen();
+    this.map = map;
+    map.model = MapModel.fromLayout(this.manifest);
+    map.model.addThings(this.host.surfaces);
+    map.host = this.host;
+    map.glyphs = this.glyphs;
+    map.themeMap = MapTheme.fromStyle(this.host.pack.style);
+    map.projection = this.lastProjection;
+    map.you = this.you();
+    map.youFacing = this.youFacing();
+    map.viewport = this;
+    map.go.connect((id) => this.onMapGo(id));
+    map.read.connect((id) => this.readFromMap(id));
+    // Pushed before it opens: opening stops the main view's 3D.
+    this.stack.push(map);
+    map.open(placeId);
+  }
+
+  mapOpen(): boolean {
+    return this.map !== null && this.stack.screens.includes(this.map);
+  }
+
+  /** M or the left-stick press in play opens the map. The press is used up here, so it cannot reach the map it opened and close it again. */
+  private onMapIntent(): void {
+    if (this.stack.top() === this.hud) {
+      this.openMap();
+    }
+  }
+
+  /** "You are here", in metres: the player where they show, else the viewer followed, else no one (main.gd's `_you`). */
+  you(): Vec2 | null {
+    if (this.player.present) {
+      return this.player.shown.div(100.0);
+    }
+    if (this.player.aboard) {
+      const place = this.riderPlace();
+      if (place !== null) {
+        return place.pos.div(100.0);
+      }
+    }
+    const v = this.driver.viewer;
+    if (v !== "" && v !== "public" && this.motion.has(v)) {
+      return this.motion.sample(v, this.shownTime()).pos.div(100.0);
+    }
+    return null;
+  }
+
+  /**
+   * Which way "you" face: the way the player walks, or at rest the way they
+   * face; the viewer followed's direction of travel; zero for no one
+   * (main.gd's `_you_facing`).
+   */
+  youFacing(): Vec2 {
+    if (this.player.aboard) {
+      return this.riderPlace()?.dir ?? new Vec2(0, 0);
+    }
+    if (this.player.present) {
+      const heading = this.player.heading;
+      if (!heading.isZero()) {
+        return heading;
+      }
+      const facing = degToRad(Number(this.player.view.facing ?? 0));
+      return new Vec2(Math.sin(facing), -Math.cos(facing));
+    }
+    const v = this.driver.viewer;
+    if (v !== "" && v !== "public" && this.motion.has(v)) {
+      return this.motion.sample(v, this.shownTime()).dir;
+    }
+    return new Vec2(0, 0);
+  }
+
+  /**
+   * The map's Go for `placeId` (a facility). The map closes, and the game
+   * menu under it. A player walks to its first room by the core's rules
+   * (the player controller's `go_room`, through `playerIntent`). Watching,
+   * the view glides there keeping its heading. From the title nobody
+   * joins: the title's camera goes there, stops drifting, and the title
+   * stays.
+   */
+  onMapGo(placeId: string): void {
+    const map = this.map as MapScreen;
+    const place = map.model.place(placeId);
+    this.stack.remove(map);
+    if (this.menu !== null && this.stack.top() === this.menu) {
+      this.stack.remove(this.menu);
+    }
+    if (place === null) {
+      return;
+    }
+    const centreCm = place.centre.mul(100.0);
+    const seconds = this.calm() ? 0.0 : MAP_FLIGHT_S;
+    if (this.title !== null) {
+      this.host.pack?.titleDrift(false);
+      this.host.pack?.flyTo(centreCm, seconds, true);
+      return;
+    }
+    if (this.player.id === "") {
+      if (this.host.firstPerson) {
+        this.leaveFpv();
+      }
+      this.host.pack?.flyTo(centreCm, seconds, true);
+      return;
+    }
+    if (place.rooms.length === 0) {
+      return;
+    }
+    if (this.player.aboard) {
+      // A ride can't be left between stops.
+      this.hud.notify("Get off the tram first: A at the next stop.");
+      return;
+    }
+    if (this.player.present && (this.player.view.seat ?? null) !== null) {
+      this.player.stopUsing();
+    }
+    const r = this.player.goRoom(this.goRoom(place.rooms));
+    if ("error" in r || r.ok === false) {
+      this.hud.notify("Can't go there: " + Main.reason(r.error));
+    }
+  }
+
+  /** A refusal's reason, in words. */
+  static reason(error: unknown): string {
+    if (error !== null && typeof error === "object") {
+      const e = error as Dict;
+      return String(e.message ?? e.code ?? "refused");
+    }
+    return error !== null && error !== undefined ? String(error) : "refused";
+  }
+
+  /**
+   * Which of a place's `rooms` the map's Go walks to: at a tram stop, the
+   * platform trams leave from, going on to another stop (at the Avenue, the
+   * westbound one); otherwise the first room.
+   */
+  goRoom(rooms: readonly { id: string }[]): string {
+    for (const r of rooms) {
+      const at = this.trams.platform(String(r.id));
+      if (at !== null && this.trams.runsOn(at.line, at.stop, at.direction)) {
+        return String(r.id);
+      }
+    }
+    return String(rooms[0].id);
+  }
+
+  /** Where the displays' level of detail is measured from: the player where it shows, else the camera's point on the ground (null for none). */
+  surfaceFocus(): Vec2 | null {
+    if (this.player.present) {
+      return this.player.shown;
+    }
+    return this.host.pack !== null ? this.host.pack.cameraGroundPos() : null;
+  }
+
+  /** A display chosen on the map's List tab: its overlay, read, over the map. */
+  readFromMap(id: string): void {
+    let kind = "";
+    for (const t of this.interact?.things ?? []) {
+      if (t.target === id) {
+        kind = t.kind;
+      }
+    }
+    this.interaction.openPanel({ type: "placement", target: id, kind }, true);
   }
 
   // ---- The projection's path ----
@@ -1009,6 +1268,9 @@ export class Main {
     // Placement commands change the core's grid: the client's copy follows
     // it from this tick on.
     this.nav?.applyChanges(p.grid_changes ?? []);
+    if (this.mapOpen()) {
+      (this.map as MapScreen).projection = p;
+    }
     // An older projection still landing goes first, whole, so ticks reach
     // the scene once each and in order.
     this.drain();
@@ -1057,7 +1319,7 @@ export class Main {
 
   private observe(p: Dict): void {
     this.trams.observe(p);
-    this.monitor.occupy(new Set(usersByTarget(p).keys()));
+    this.monitor.occupy(Main.occupiedDesks(p));
     const player = this.player;
     if (player.id !== "" && this.nav !== null) {
       // The player always reads its own view, whoever is watching.
@@ -1085,6 +1347,7 @@ export class Main {
       this.hud.setPlayer(player.status(), player.observer);
       this.takePlayerEvents();
       this.interaction.followReading();
+      this.followWatch(own);
       if (this.flyWaiting && player.present) {
         this.flyWaiting = false;
         this.flyDown(Motion.point(player.view.pos));
@@ -1100,17 +1363,9 @@ export class Main {
   }
 
   activate(dir: string): void {
-    const wasFirstPerson = this.firstPerson();
-    // The first-person view carried across a style switch (StyleHost.activate).
-    const was = this.host.pack?.fpv ?? null;
-    const carried = was !== null ? { yaw: was.yaw, pitch: was.pitch, captured: was.captured } : null;
+    const wasFirstPerson = this.host.firstPerson;
     if (this.host.activate(dir, this.manifest, this.model, this.motion, this.driver.tickTime)) {
       const pack = this.host.pack;
-      pack?.setPlayer(this.player.id);
-      if (carried !== null && pack !== null && this.setFpv(true, carried.yaw) && pack.fpv !== null) {
-        pack.fpv.look(0.0, carried.pitch - pack.fpv.pitch);
-        pack.fpv.captured = carried.captured;
-      }
       this.monitor.setPack(pack);
       if (pack instanceof Pack3D && this.renderer !== null) {
         this.renderer.toneMappingExposure = pack.exposure;
@@ -1126,7 +1381,7 @@ export class Main {
       this.drift();
       this.resize();
       this.showStatus(this.driver.world?.tick() ?? 0);
-      if (wasFirstPerson && !this.firstPerson()) {
+      if (wasFirstPerson && !this.host.firstPerson) {
         this.leaveFpv();
         this.hud.notify(FPV_2D_NOTE, "Switch to low-poly", () => this.toLowpolyFirstPerson());
       }
@@ -1211,7 +1466,7 @@ export class Main {
     this.driver.frame(delta);
     const renderer = this.renderer;
     const camera = this.host.pack?.activeCamera() ?? null;
-    if (renderer !== null && camera !== null) {
+    if (renderer !== null && camera !== null && !this.disable3d) {
       renderer.info.reset();
       renderer.render(this.scene, camera);
     }
@@ -1244,6 +1499,7 @@ export class Main {
       this.due = null;
     }
     this.host.tickFrame(this.shownTime(), this.motion, this.driver.paused ? 0.0 : this.driver.speed, delta);
+    this.showScreens(delta);
     this.stack.process(delta);
     this.trams.speed = this.driver.paused ? 0.0 : this.driver.speed;
     if (this.host.pack !== null && (this.router.looking.x !== 0 || this.router.looking.y !== 0)) {
@@ -1261,36 +1517,28 @@ export class Main {
     }
     // Everyone is placed for the frame, the player too: plants part round them.
     this.host.sway(delta);
-    this.updateCutaway(avatarRoom, this.roomOf(this.host.pack?.selected ?? ""));
+    this.host.updateCutaway(avatarRoom, this.roomOf(this.host.pack?.selected ?? ""));
     // What the player acts on now (see InteractionController.frame),
-    // computed once here.
+    // computed once here: the prompt and the surface in focus both read it.
     this.updatePrompt(delta);
+    this.host.updateSurfaces(this.surfaceFocus(), this.interaction.panelOpen() ? (this.interaction.panel as PanelScreen).target : "", this.interaction.surfaceTarget());
     this.host.pack?.process(delta);
     // The world keeps running behind the game menu: its header keeps up.
     if (this.menu !== null && this.stack.screens.includes(this.menu)) {
       this.menu.header.textContent = this.who();
+    }
+    // And behind the map, where "you are here" moves live.
+    if (this.mapOpen()) {
+      const map = this.map as MapScreen;
+      map.you = this.you();
+      map.youFacing = this.youFacing();
+      map.model.trams.speed = this.trams.speed;
     }
   }
 
   /** The room occupant `id` is in, or null. */
   private roomOf(id: string): string | null {
     return id === "" ? null : (this.model.occupants.get(id)?.room ?? null);
-  }
-
-  /**
-   * Opens and closes buildings by the cut-away rule, once a frame; in first
-   * person a building stays whole round you, roof and walls
-   * (StyleHost.update_cutaway).
-   */
-  private updateCutaway(avatarRoom: string | null, selectedRoom: string | null): void {
-    const pack = this.host.pack;
-    if (pack !== null && this.firstPerson() && !this.host.openAll) {
-      for (const id of [...pack.openIds]) {
-        pack.setOpen(id, false);
-      }
-      return;
-    }
-    this.host.updateCutaway(avatarRoom, selectedRoom);
   }
 
   /**
@@ -1308,12 +1556,12 @@ export class Main {
     const now = this.interaction.prompt;
     const target: Dict = now.target ?? {};
     let marked: Vec2 | null = null;
-    if (!this.firstPerson() && (target.type === "placement" || target.type === "seat") && !("using" in target)) {
+    if (!this.host.firstPerson && (target.type === "placement" || target.type === "seat") && !("using" in target)) {
       marked = target.pos;
     }
     pack.showReticle(marked);
     this.setPrompt(now.text, now.action ?? "", now.more ?? false);
-    if (this.firstPerson()) {
+    if (this.host.firstPerson) {
       const seen: Dict = now.seen ?? {};
       this.lookAt(seen.type === "person" ? String(seen.target) : "");
     }
@@ -1482,7 +1730,7 @@ export class Main {
     if (place === null) {
       return;
     }
-    if (!this.firstPerson()) {
+    if (!this.host.firstPerson) {
       pack.keepInView(place.pos, delta);
       return;
     }
@@ -1682,22 +1930,9 @@ export class Main {
 
   // ---- First-person view ----
 
-  /** Whether the view is first person now (StyleHost.first_person). */
-  firstPerson(): boolean {
-    return (this.host.pack?.fpv ?? null) !== null;
-  }
-
-  /** First person on or off in the pack shown, the roofs kept on while it is (StyleHost.set_fpv). */
-  private setFpv(on: boolean, yawDeg = 0.0): boolean {
-    const pack = this.host.pack;
-    const now = pack !== null && pack.setFpv(on, yawDeg);
-    pack?.setKeepRoofs(this.host.roofsOn || now);
-    return now;
-  }
-
   /** F / View: into first person in a 3D style (a note in 2D), or out. */
   toggleFpv(): void {
-    if (this.firstPerson()) {
+    if (this.host.firstPerson) {
       this.leaveFpv();
       return;
     }
@@ -1717,7 +1952,7 @@ export class Main {
       return;
     }
     const h = player.heading;
-    if (this.setFpv(true, !h.isZero() ? radToDeg(Math.atan2(-h.x, -h.y)) : 0.0)) {
+    if (this.host.setFpv(true, !h.isZero() ? radToDeg(Math.atan2(-h.x, -h.y)) : 0.0)) {
       this.resize();
       this.hud.dismissNotices();
       this.hud.showCrosshair(true);
@@ -1732,7 +1967,7 @@ export class Main {
     if (this.host.pack !== null) {
       this.lookAt("");
     }
-    this.setFpv(false);
+    this.host.setFpv(false);
     this.hud.showCrosshair(false);
   }
 
@@ -1853,7 +2088,7 @@ export class Main {
     if (pack === null) {
       return;
     }
-    if (this.firstPerson()) {
+    if (this.host.firstPerson) {
       // In first person a click takes the mouse back; A / Space acts.
       this.captureMouse(true);
       return;
@@ -1875,78 +2110,215 @@ export class Main {
     }
   }
 
-  // ---- Where the panels and the station computer take over ----
+  // ---- The station computer ----
 
   /**
-   * The overlay on `target`, read or inspected (InteractionController's
-   * open_panel pushes PanelScreen there). The panel screen is the displays'
-   * phase's (W5): until it comes, a notice says what would open, and the
-   * reading is kept as open until it ends (`onReadEnded`).
+   * The station computer's source: Sample station, made once and kept
+   * (main.gd's `_station_source`; live mode is the desktop app's). A page
+   * cannot read the recording as it goes, so the first call fetches it and
+   * answers null until it is in; `stationSourceReady` waits for it.
    */
-  onReadBegan(target: Dict, reading: boolean): PanelHandle | null {
-    const id = String(target.target ?? "");
-    this.hud.notify(`${reading ? "Reading" : "Inspecting"} ${this.thingName(target)}. ${PANEL_LATER}`);
-    if (!reading) {
-      return null;
+  stationSource(): StationSource | null {
+    if (this.stationSourceNow === null) {
+      void this.stationSourceReady();
     }
-    this.readingShown = id;
-    return {
-      target: id,
-      isOpen: (): boolean => this.readingShown === id,
-      close: (): void => this.onReadEnded(id),
-    };
+    return this.stationSourceNow;
   }
 
-  /** The reading `target` ended (the player stepped away, stopped, or was moved): its overlay closes. */
-  onReadEnded(target: string): void {
-    if (this.readingShown === target) {
-      this.readingShown = "";
-    }
-  }
+  private sampleLoading: Promise<StationSource> | null = null;
 
-  /** What a target is called on a notice: its kind's name, else its ID. */
-  private thingName(target: Dict): string {
-    const kind: Dict = StylePack.kinds()[String(target.kind ?? "")] ?? {};
-    return String(kind.name ?? target.kind ?? target.target ?? "it").toLowerCase();
+  /** The station computer's source once its recording is in: fetched the first time it is asked for. */
+  stationSourceReady(): Promise<StationSource> {
+    if (this.sampleLoading === null) {
+      const began = typeof performance !== "undefined" ? performance.now() : 0;
+      let bytes = 0;
+      this.sampleLoading = loadSampleFiles(async (path) => {
+        const got = await this.readStationFile(path);
+        bytes += got?.length ?? 0;
+        return got;
+      }).then((files) => {
+        this.stationLoadMs = (typeof performance !== "undefined" ? performance.now() : 0) - began;
+        this.stationLoadBytes = bytes;
+        this.stationSourceNow = new SampleSource(files, new TimerClock());
+        return this.stationSourceNow;
+      });
+    }
+    return this.sampleLoading;
   }
 
   /**
-   * The core confirmed the player using a workstation's computer: in
-   * Godot the camera settles behind the chair and the computer opens. The
-   * computer is the station phase's (W6); until it comes, a notice.
+   * The core confirmed the player using a workstation's computer: the
+   * camera settles behind the chair and the computer opens.
    */
   onUseBegan(target: Dict, capability: string): void {
-    if (capability !== "use" || target.kind !== "workstation" || this.usingShown !== "") {
+    if (capability !== "use" || target.kind !== "workstation" || this.computerOpen()) {
       return;
     }
-    this.usingShown = String(target.target ?? "");
-    this.hud.notify(`Using the computer. ${STATION_LATER}`);
+    const chair = Main.chairOf(target);
+    this.viewBeforeComputer = this.host.pack !== null ? this.host.pack.settleView(chair.pos, chair.facing) : null;
+    this.openComputer(target, false);
   }
 
-  /** The using ended without the computer's Stand up: the computer closes (W6). */
+  /**
+   * The using ended without the computer's Stand up: the core released or
+   * moved the player (or it switched to sitting). The computer closes and
+   * sends nothing more.
+   */
   onUseEnded(target: Dict): void {
-    if (this.usingShown === String(target.target ?? "")) {
-      this.usingShown = "";
+    if (this.computerOpen() && this.computer !== null && !this.computer.watch && this.computer.desk.target === String(target.target ?? "")) {
+      this.stack.remove(this.computer);
     }
   }
 
-  /** "Look at screen": the computer in watch mode (W6), where the source allows it. */
-  private onWatchRequested(target: Dict): void {
+  /**
+   * "Look at screen": the computer in watch mode, where the source allows
+   * it (see mayWatch). The prompt offers it nowhere else, so the refusal is
+   * for a target chosen before the source changed.
+   */
+  onWatchRequested(target: Dict): void {
+    if (this.computerOpen()) {
+      return;
+    }
+    const desk = this.deskOf(target);
     if (!this.mayWatch(target)) {
       this.hud.notify(WATCH_REFUSED);
       return;
     }
-    this.hud.notify(STATION_LATER);
+    this.openComputer(target, true);
+    this.watching = { at: JSON.stringify(this.player.cell), desk: desk.target, occupant: String(Main.occupantAt(this.lastProjection, desk.target).id ?? "") };
   }
 
   /**
    * Whether the player may look at the screen of `target`'s desk: in sample
-   * mode only where an agent sits (the only source this client has; W6
-   * brings the station source's own rule).
+   * mode only where an agent sits (and live only at a desk bound to a
+   * station the player's source can see: ComputerScreen.mayWatch). The
+   * interaction controller asks it before offering "Look at screen". Before
+   * the recording is in, the sample's rule holds: it needs no source.
    */
-  private mayWatch(target: Dict): boolean {
-    const desk = this.interaction.deskOf(target);
-    return InteractionController.agentSitsAt(this.lastProjection, desk.target);
+  mayWatch(target: Dict): boolean {
+    const desk = this.deskOf(target);
+    const agentSits = StylePack.occupantKey(Main.occupantAt(this.lastProjection, desk.target)).endsWith("Agent");
+    return ComputerScreen.mayWatch(desk, this.stationSourceNow, agentSits);
+  }
+
+  /**
+   * Watch mode ends by itself, each projection: when the watcher is no
+   * longer where it stood (it walked or was moved), or the one it watched
+   * no longer sits at the desk.
+   */
+  private followWatch(own: Dict): void {
+    if (Object.keys(this.watching).length === 0 || !this.computerOpen() || this.computer === null || !this.computer.watch) {
+      return;
+    }
+    const occupant = String(Main.occupantAt(own, this.watching.desk).id ?? "");
+    if (!this.player.present || JSON.stringify(this.player.cell) !== this.watching.at || occupant !== this.watching.occupant) {
+      this.stack.remove(this.computer);
+    }
+  }
+
+  /** Opens the station computer on `target`'s desk, to use or to watch. */
+  openComputer(target: Dict, watch: boolean): ComputerScreen {
+    const computer = new ComputerScreen();
+    this.computer = computer;
+    computer.settings = this.settings;
+    computer.glyphs = this.glyphs;
+    computer.module = this.driver.module;
+    computer.desk = this.deskOf(target);
+    computer.watch = watch;
+    computer.left.connect(() => this.onComputerLeft(computer));
+    computer.settings_requested.connect((page) => this.openSettings(page));
+    // Signing in and Disconnect are live mode's: the desktop app's.
+    computer.sign_in_requested.connect(() => computer.showStationNote(DESKTOP_ONLY_NOTE));
+    computer.disconnect_requested.connect(() => computer.showStationNote(DESKTOP_ONLY_NOTE));
+    computer.closed.connect(() => this.onComputerClosed(computer));
+    this.stack.push(computer);
+    const source = this.stationSource();
+    if (source !== null) {
+      computer.open(computer.desk, source, watch);
+    } else {
+      // "Starting…" while the recording comes; the computer opens on it if
+      // it is still open by then.
+      void this.stationSourceReady().then((ready) => {
+        if (this.computer === computer && this.computerOpen()) {
+          computer.open(computer.desk, ready, watch);
+        }
+      });
+    }
+    this.monitor.computer = computer;
+    return computer;
+  }
+
+  /**
+   * The player left the computer: using it, that is standing up, sent
+   * through the normal path; watching sent nothing to begin with.
+   */
+  private onComputerLeft(screen: ComputerScreen): void {
+    if (!screen.watch) {
+      this.stopUsingAt(String(screen.desk.target ?? ""));
+    }
+  }
+
+  /** However the computer closed, the camera goes back. */
+  private onComputerClosed(screen: ComputerScreen): void {
+    if (screen !== this.computer) {
+      return;
+    }
+    this.watching = {};
+    if (this.host.pack !== null && this.viewBeforeComputer !== null) {
+      this.host.pack.restoreView(this.viewBeforeComputer);
+    }
+    this.viewBeforeComputer = null;
+    this.computer = null;
+    this.monitor.computer = null;
+  }
+
+  /**
+   * The seats and placements someone sits at or uses in `projection`, as a
+   * set: every screen shows in use there and idle elsewhere. A seat taken
+   * by someone still walking to it is not in use yet.
+   */
+  static occupiedDesks(projection: Dict): Set<string> {
+    return new Set(usersByTarget(projection).keys());
+  }
+
+  /** Who sits at, or uses, `target` in `projection` (their view), or {} (InteractionController.occupant_at). */
+  static occupantAt(projection: Dict, target: string): Dict {
+    return usersByTarget(projection).get(target) ?? {};
+  }
+
+  /**
+   * The workstations' screens for the frame, on the pack shown now: the
+   * player's own computer fed to its desk while seated there or watching
+   * close by (StationMonitor). Where the player stands is their own view's
+   * place (main.gd's `_you`, which the player's and the map's phases carry).
+   */
+  private showScreens(delta: number): void {
+    if (this.monitor.pack !== this.host.pack) {
+      this.monitor.setPack(this.host.pack);
+    }
+    this.monitor.viewerAt = this.you();
+    this.monitor.advance(delta);
+  }
+
+  computerOpen(): boolean {
+    return this.computer !== null && this.stack.screens.includes(this.computer);
+  }
+
+  /**
+   * Where the chair is (cm) and the way its sitter faces (degrees clockwise
+   * from north), from a workstation target (see Interact.in_use).
+   */
+  static chairOf(target: Dict): { pos: Vec2; facing: number } {
+    let facing = 0;
+    for (const a of target.thing?.anchors ?? []) {
+      if (a.type === "sit") {
+        facing = Math.trunc(Number(a.facing ?? 0));
+        break;
+      }
+    }
+    const at = target.pos;
+    const pos = at instanceof Vec2 ? at : at !== null && typeof at === "object" ? new Vec2(Number(at.x ?? 0), Number(at.z ?? at.y ?? 0)) : new Vec2(0, 0);
+    return { pos, facing };
   }
 
   // ---- The page ----
@@ -2130,9 +2502,9 @@ export class Main {
               core: this.player.view.pos ?? null,
               room: this.nav?.roomAt(this.player.cell) ?? "",
               prompt: this.interaction.prompt.text ?? "",
-              reading: this.readingShown,
-              using: this.usingShown,
-              firstPerson: this.firstPerson(),
+              reading: this.interaction.panelOpen() ? (this.interaction.panel as PanelScreen).target : "",
+              using: this.computerOpen() ? String(this.computer?.desk.target ?? "") : "",
+              firstPerson: this.host.firstPerson,
               fpv: pack?.fpv !== null && pack?.fpv !== undefined ? { yaw: pack.fpv.yaw, pitch: pack.fpv.pitch, captured: pack.fpv.captured, eye: pack.fpv.position.toArray() } : null,
               locked: typeof document !== "undefined" && document.pointerLockElement !== null,
             },
@@ -2144,6 +2516,16 @@ export class Main {
         device: this.glyphs.device,
         worldEnabled: this.router.worldEnabled,
         skin: this.ui.spec.colours?.panel ?? "",
+      },
+      station: {
+        open: this.computerOpen(),
+        state: this.computer?.state ?? "",
+        app: this.computer?.app?.appName ?? "",
+        loadMs: Math.round(this.stationLoadMs),
+        loadBytes: this.stationLoadBytes,
+        screens: this.host.pack !== null ? Object.fromEntries([...this.host.pack.screens].map(([id, shown]) => [id, shown.state])) : {},
+        renders: this.monitor.renders,
+        paintMs: Math.round(this.monitor.paintMs * 100) / 100,
       },
     };
   }

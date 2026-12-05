@@ -103,6 +103,12 @@ export class KitTown {
   neonMaterials: MeshStandardMaterial[] = [];
   /** The spring a swaying multimesh's material draws with (set by the pack). */
   spring: SpringConstants | null = null;
+  /**
+   * How the names of the materials rain wets begin (set by a pack whose
+   * style has wet ground): each is drawn with itself, never folded in with
+   * the kit's plain colours, so the pack can darken and gloss it.
+   */
+  wet: readonly string[] = [];
 
   private readonly meshes = new Map<string, Object3D>();
   private readonly tileSurfaces = new Map<string, TileSurface[]>();
@@ -335,6 +341,9 @@ export class KitTown {
           lit(m);
         }
         const rn = m.name;
+        if (this.wet.some((w) => rn.startsWith(w))) {
+          m.userData.special = true;
+        }
         if (rn.startsWith("glass") && !this.glassMaterials.includes(m)) {
           if (m.userData.tramGlass !== true) {
             m.emissive = colour(this.c("glass_glow", "#FFC47A"));

@@ -149,7 +149,7 @@ test("the players route through every style", async () => {
   // Stand and steer in first person, with WASD and then a stick.
   main.toggleFpv();
   frames(main, 0.1);
-  expect(main.firstPerson(), "first person").toBe(true);
+  expect(main.host.firstPerson, "first person").toBe(true);
   const from = main.player.shown;
   main.router.handle(key(W));
   frames(main, 3.0);
