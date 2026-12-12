@@ -142,7 +142,7 @@ view, no HUD. For each style there are four views (top-down, diagonal and
 street by day, and the street at tick 330, 20:12, in the evening's rain), each
 beside two references, the Godot client on the left:
 
-- `w2-<style>-<view>-vs-godot.png`: the repository's desktop capture
+- `w2-<style>-<view>-vs-godot.jpg`: the repository's desktop capture
   (Forward+). For low-poly these are `city/godot/evidence/lowpoly-<view>.png`
   (tick 120 by day; 1280 × 662); they are older than the client, as W1's voxel
   ones are (one track, no fountain or noticeboard, the library's roof in the
@@ -152,13 +152,13 @@ beside two references, the Godot client on the left:
   tick 370, 21:48, a dry night, as its notes say), cut out of that picture at
   742 × 432; the web capture was taken at 1280 × 720 and is set beside them at
   their size.
-- `w2-<style>-<view>-vs-godot-web.png`: the Godot client's web package v0.0.4
+- `w2-<style>-<view>-vs-godot-web.jpg`: the Godot client's web package v0.0.4
   in the same Chrome with the same options, captured as its engine starts (its
   clock is a few ticks on). Kept at half size. It is today's client, object for
   object; its renderer (Compatibility) draws paler by day and darker by night
   than the desktop client, and cannot compile the anime style's line shader, so
   it is the reference for what stands where, not for the look.
-- `w2-<style>-placement-{street,diagonal}-vs-godot.png`: the views of
+- `w2-<style>-placement-{street,diagonal}-vs-godot.jpg`: the views of
   `city/godot/evidence/placement-<style>-*.png`, the most recent full-size
   desktop captures of these styles (`tools/probes/capture_views.gd`: crowd 40,
   tick 30, 08:12, the orbit camera at `4,12,-40,-10,16` and `2,8,-35,-38,34`),

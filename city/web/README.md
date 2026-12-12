@@ -7,7 +7,11 @@ fonts, takes the same launch options, and has the same screens, controls and
 words on screen. It is a test on a branch: **nothing here is accepted, and
 nothing here retires the Godot client.** The
 [design](../../docs/superpowers/specs/2026-12-05-city-web-client-design.md)
-binds it; each phase's notes are in [`evidence/`](evidence/).
+binds it; each phase's notes are in [`evidence/`](evidence/). The tools there
+take and compare captures as PNG; a capture over 300 KB is kept as JPEG to
+keep the repository small, so a command in the notes can name a `.png` that
+is stored as `.jpg`. The pixel-art captures (`w7-*`) stay PNG, since what
+they show is single pixels.
 
 **Every feed is a fixture.** The notice "Fixture data — not real agent state"
 is on every screen. No real agent state is read.

@@ -116,7 +116,7 @@ projection | shasum -a 256`, run today), the module under Node
 
 ## The captures
 
-`w1-{day,diagonal,street,topdown,open,night}.png` are the built site at
+`w1-{day,diagonal,topdown,open}.jpg` and `w1-{street,night}.png` are the built site at
 1280 × 662 (the size of the Godot captures) and a pixel ratio of 1, with the
 options the Godot evidence used: tick 120 (11:48) by day and tick 330 (20:12) by
 night, crowd 60, the public view, `no-hud` for all but `day`. The world is paused
@@ -124,14 +124,14 @@ the moment the district is first drawn (`--hold`), so each is of that tick.
 
 Each stands beside two references, the Godot client on the left:
 
-- `w1-<view>-vs-godot.png`: the repository's own capture,
+- `w1-<view>-vs-godot.jpg`: the repository's own capture,
   `city/godot/evidence/voxel-<view>.png`, from the desktop client (Forward+).
   These are the pictures to judge the light and colour by. They are older than
   the client, though: they show the district before the second track, the
   catenary, the fountain, the noticeboard, the great tree's roots and the river's
   railing were built, an earlier HUD, and (`voxel-day.png`) the stage-one
   placeholders. They cannot be matched object for object.
-- `w1-<view>-vs-godot-web.png`: the Godot client's web package v0.0.4, run in the
+- `w1-<view>-vs-godot-web.jpg`: the Godot client's web package v0.0.4, run in the
   same Chrome with the same options and captured as its engine starts. This is
   today's client, object for object. Its renderer (Godot's Compatibility
   renderer) draws the scene much paler than the desktop client does, so it is the

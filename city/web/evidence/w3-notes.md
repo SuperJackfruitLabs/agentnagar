@@ -86,7 +86,7 @@ of a close view the capture tool set on the player, as Godot's capture tool
 sets its own:
 
 - beside the repository's Godot captures (Godot on the left):
-  `w3-sit-{bench,desk,fountain-rim,steps,low-wall,cafe-table}-vs-godot.png`
+  `w3-sit-{bench,desk,fountain-rim,steps,low-wall,cafe-table}-vs-godot.jpg`
   (`interact-voxel-sit-*.png`), `w3-read-noticeboard-vs-godot.jpg`
   (`interact-voxel-notice-near.png`), `w3-door-workshop-vs-godot.jpg`
   (`placement-voxel-door-workshop-plaza.png`, standing in the doorway),
@@ -287,7 +287,7 @@ walks the player.
   `solids_2d.gd`, which is not ported.
 
 Driven in Chrome (the built site, `?style=voxel&crowd=60`, 1280 × 662),
-captured once each as `w3-merge-*.png`:
+captured once each as `w3-merge-*`:
 
 | Pressed | What happened |
 |---|---|

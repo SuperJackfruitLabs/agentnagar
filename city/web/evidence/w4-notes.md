@@ -157,15 +157,15 @@ same Chrome; the Godot web package v0.0.4 on the left, run with the same
 options (`?args=-- --title --style=voxel --crowd=60` and the like) and
 driven by the same keys.
 
-- `w4-<screen>-vs-godot-web.png`, for the title, the Join screen and its
+- `w4-<screen>-vs-godot-web.jpg`, for the title, the Join screen and its
   look, the HUD, the developer panel, the game menu, the style picker, the
   six settings pages, rebinding and About.
-- `w4-skin-<style>-{title,menu,settings}.png`: the title, the game menu
+- `w4-skin-<style>-{title,menu,settings}.jpg`: the title, the game menu
   and the settings in each of the six skins, at 1280 × 720. Only the voxel
   pack is in this build, so the five others' skins were applied through the
   capture tool's hook (`--skin`): their `ui` blocks, faces and frames,
   over the voxel district.
-- `w4-touch-{title,look,menu,settings}.png`: at 390 × 844.
+- `w4-touch-{title,menu}.jpg` and `w4-touch-{look,settings}.png`: at 390 × 844.
 
 The repository's own `city/godot/evidence/interface-vs-sheets.png` sets the
 Godot client's title, HUD and game menu beside the style sheets at
