@@ -1,0 +1,31 @@
+{
+  "name": "agentnagar-city-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Agentnagar city client for the browser: Three.js over the Rust world core",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "notices": "python3 ../scripts/third_party_notices.py --web --check",
+    "measure": "node tools/measure.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/three": "0.187.0",
+    "happy-dom": "21.0.4",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

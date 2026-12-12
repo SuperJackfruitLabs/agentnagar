@@ -1,0 +1,530 @@
+/*
+ * The station computer's layout: the bezel, the desktop, the dock and the
+ * seven apps, skinned only through the interface's custom properties
+ * (ui_theme.ts) and the few the computer and its apps set from the skin
+ * (computer_screen.ts, app.ts). No GDScript file follows this one: Godot
+ * lays these out with its containers and draws them with its Theme.
+ */
+
+/* ---- Containers: Godot's HBox, VBox and flow ---- */
+
+.computer .hbox {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+}
+.computer .vbox {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.computer .flow {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  align-items: center;
+}
+.computer .expand {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.computer .expand-v {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.computer .clip {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+}
+.computer .wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.computer .label {
+  white-space: pre;
+}
+.computer .label.wrap {
+  white-space: pre-wrap;
+}
+.computer .shrink {
+  align-self: flex-start;
+}
+.computer .muted {
+  color: var(--ui-ink-muted);
+}
+.computer .plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.computer .plain-list > li {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- The bezel and the screen ---- */
+
+.computer .bezel {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.computer .top-edge {
+  flex: 0 0 auto;
+  color: var(--on-frame);
+}
+.computer .top-edge .fixture {
+  font-size: calc(var(--ui-text-size, 20px) * 0.7);
+  opacity: 0.85;
+}
+.computer .computer-screen {
+  position: relative;
+  box-sizing: border-box;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--ui-panel);
+  border: var(--ui-panel-border) solid var(--ui-panel-edge);
+  border-radius: var(--ui-panel-radius);
+  box-shadow: var(--ui-panel-shadow);
+  overflow: hidden;
+}
+.ui[data-panel="nine"] .computer .computer-screen {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  border-style: solid;
+  border-width: var(--ui-frame-margin);
+  border-image: var(--ui-frame) var(--ui-frame-slice) fill / var(--ui-frame-margin) stretch;
+  image-rendering: pixelated;
+}
+.computer .computer-content {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.computer .computer-content > [data-name="Loading"],
+.computer [data-name="Desktop"] [data-name="Purpose"],
+.computer [data-name="Desktop"] [data-name="Node"],
+.computer [data-name="Desktop"] [data-name="Clock"],
+.computer [data-name="DockHint"],
+.computer [data-name="Notice"],
+.computer [data-name="TypingNote"],
+.computer [data-name="Header"].label {
+  color: var(--ui-ink-muted);
+}
+.computer [data-name="Desktop"] [data-name="Status"] {
+  color: var(--ui-accent);
+}
+.computer .app-window {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.computer .app-bar {
+  flex: 0 0 auto;
+}
+.computer .app-host {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.computer .dock {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.computer .dock button[aria-disabled="true"] {
+  background: var(--ui-panel-edge);
+  color: var(--ui-ink-muted);
+  cursor: default;
+}
+.ui[data-button="nine"] .computer .dock button[aria-disabled="true"]::before {
+  filter: url(#ui-frame-disabled);
+}
+.computer .footer {
+  flex: 0 0 auto;
+}
+/* Godot's buttons here keep their words to the button's own edge (the
+   skin's button has no content margin of its own but its border). */
+.ui .computer button:not(.flat) {
+  padding: 0 var(--ui-button-border, 0px);
+}
+.ui[data-button="nine"] .computer button:not(.flat) {
+  padding: 0 var(--ui-frame-padding);
+}
+/* While an app is open, the dock and the bezel's buttons are slim. */
+
+
+/* ---- What every app shares ---- */
+
+.computer .station-app {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--app-text, inherit);
+}
+.computer .station-app .placeholder {
+  flex: 1 1 0;
+  display: grid;
+  place-items: center;
+  color: var(--ui-ink-muted);
+}
+.computer .typing-stand-in {
+  min-height: 48px;
+}
+.computer .error-bar,
+.computer .confirm {
+  flex: 0 0 auto;
+}
+.computer .well {
+  box-sizing: border-box;
+  background: var(--app-well);
+  border: 1px solid var(--ui-panel-edge);
+  padding: 6px;
+  color: var(--ui-ink);
+}
+.computer .scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+/* A flat button (a row's title, a menu): the panel's ink, the accent when it has the focus or the pointer. */
+.ui .computer button.flat,
+.ui .computer select.flat {
+  background: none;
+  border: 0;
+  color: var(--ui-ink);
+  padding: 0 4px;
+}
+.ui .computer button.flat:hover,
+.ui .computer button.flat[data-focused],
+.ui .computer select.flat:hover,
+.ui .computer select.flat[data-focused] {
+  color: var(--app-ink-accent);
+  background: none;
+}
+.ui[data-button="nine"] .computer button.flat::before {
+  content: none;
+}
+.computer .align-left {
+  text-align: left;
+}
+.computer .muted-chip {
+  color: var(--ui-ink-muted);
+  font-size: var(--card-text, inherit);
+}
+/* Godot's MenuButton and OptionButton: a button, and the list it opens over the app. */
+.computer .menu-wrap {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.ui .computer button.option-button {
+  color: var(--ui-ink);
+  background: var(--ui-panel);
+  border: var(--ui-button-border) solid var(--ui-panel-edge);
+  min-width: 130px;
+  padding: 0 32px 0 8px;
+  text-align: left;
+}
+.ui .computer button.option-button::after {
+  content: "\2304";
+  position: absolute;
+  right: 10px;
+  color: var(--ui-ink-muted);
+}
+.computer .popup-menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-panel-edge);
+  border-radius: var(--ui-panel-radius);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.3);
+}
+.ui .computer .popup-menu button {
+  min-height: 36px;
+  padding: 0 12px;
+  text-align: left;
+  color: var(--ui-ink);
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.ui .computer .popup-menu button:hover,
+.ui .computer .popup-menu button[data-focused] {
+  background: var(--ui-option-hover);
+}
+.ui[data-button="nine"] .computer .popup-menu button::before {
+  content: none;
+}
+.computer .text-view {
+  margin: 0;
+  line-height: 1.45;
+  overflow: auto;
+  font-family: var(--app-mono);
+  font-size: var(--app-mono-size);
+  white-space: pre;
+  tab-size: 4;
+  user-select: text;
+}
+.computer input[type="text"] {
+  min-height: 32px;
+}
+.computer .hbox > input[type="text"] {
+  align-self: stretch;
+}
+/* Godot's OptionButton is as wide as its words. */
+.ui .computer select {
+  width: auto;
+  min-width: 0;
+}
+
+/* ---- Terminal ---- */
+
+.computer .terminal {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: text;
+  user-select: text;
+}
+.computer .terminal-row {
+  position: absolute;
+  left: 0;
+  white-space: pre;
+  line-height: var(--cell-h);
+  overflow: visible;
+}
+.computer .terminal-row > span {
+  display: inline-block;
+  vertical-align: top;
+  height: var(--cell-h);
+  overflow: visible;
+}
+.computer .terminal-cursor {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px solid var(--terminal-ink);
+}
+.computer .terminal-cursor[data-filled="true"] {
+  border: 0;
+  background: var(--terminal-ink);
+  opacity: 0.6;
+}
+/* The focus is the terminal's cursor: no ring round the whole screen. */
+.ui:not([data-pointer="true"]) .computer .terminal[data-focused] {
+  outline: none;
+}
+
+/* ---- Chat ---- */
+
+.computer .chat-transcript {
+  padding: 2px;
+}
+.computer .chat-row {
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--ui-panel-edge);
+  background: var(--app-well);
+  color: var(--ui-ink);
+}
+.computer .chat-row[data-kind="prompt"] {
+  background: color-mix(in srgb, var(--app-well) 85%, var(--ui-accent));
+}
+.computer .chat-row[data-kind="update"],
+.computer .chat-row[data-kind="thought"],
+.computer .chat-row[data-kind="notice"] {
+  background: none;
+  border: 0;
+}
+.computer .chat-row[data-kind="update"],
+.computer .chat-row[data-kind="thought"] {
+  color: var(--ui-ink-muted);
+}
+.computer .chat-row p {
+  margin: 0;
+}
+/* Buttons made with a row keep their own height (Godot sizes only those
+   there when the skin was applied). */
+.ui .computer .chat-row button {
+  min-height: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.computer .chat-tool-header {
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.computer .chat-prompt textarea {
+  box-sizing: border-box;
+  min-height: 64px;
+  resize: none;
+  font: inherit;
+  font-size: var(--app-text, inherit);
+  color: var(--ui-ink);
+}
+.computer .chat-prompt textarea::placeholder,
+.computer input[type="text"]::placeholder {
+  color: var(--ui-ink-muted);
+}
+.computer .chat-prompt textarea[readonly] {
+  color: var(--ui-ink-muted);
+}
+
+/* ---- Logs ---- */
+
+.computer .logs-view {
+  position: relative;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  color: var(--ui-ink);
+}
+.computer .logs-spacer {
+  position: relative;
+}
+.computer .logs-lines {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.computer .logs-line {
+  height: var(--line-h);
+  line-height: var(--line-h);
+  padding-left: 6px;
+  white-space: pre;
+  overflow: hidden;
+}
+.computer .logs-line mark {
+  color: inherit;
+  background: var(--match);
+}
+.computer .logs-line mark.current {
+  background: var(--match-current);
+}
+
+/* ---- Files and Changes: a tree beside a preview ---- */
+
+.computer .split {
+  align-items: stretch;
+}
+.computer .tree {
+  overflow: auto;
+  font-size: var(--app-text-small, inherit);
+  cursor: default;
+}
+.computer .files-tree {
+  flex: 0 0 280px;
+}
+.computer .changes-tree {
+  flex: 0 0 320px;
+}
+.computer .tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  min-height: 40px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-ink) 12%, transparent);
+}
+.computer .tree-mark {
+  flex: 0 0 1em;
+}
+.computer .tree-row.selected {
+  background: color-mix(in srgb, var(--ui-accent) 25%, transparent);
+}
+.computer .tree-section {
+  color: var(--ui-ink-muted);
+}
+.computer .preview {
+  min-height: 0;
+}
+
+/* ---- Health ---- */
+
+.computer .readings {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  column-gap: 24px;
+  row-gap: 8px;
+  margin: 0;
+}
+.computer .readings[data-columns="4"] {
+  grid-template-columns: auto auto auto auto;
+}
+.computer .readings dt {
+  color: var(--ui-ink-muted);
+}
+.computer .readings dd {
+  margin: 0;
+}
+
+/* ---- Work ---- */
+
+.computer .work-app .board {
+  min-width: 0;
+}
+.computer .stage-heading {
+  color: var(--ui-ink-muted);
+}
+.computer .card-row {
+  display: block;
+  font-size: var(--card-text, inherit);
+}
+.computer .card-row .activity {
+  min-height: 160px;
+  max-height: 240px;
+  white-space: pre-wrap;
+}
+
+/* ---- A phone held upright: the bezel keeps to the window ---- */
+
+@media (max-width: 640px) {
+  .computer .bezel {
+    inset: 4px !important;
+    padding: 8px !important;
+  }
+  .computer .computer-screen {
+    padding: 8px;
+  }
+  .computer .app-bar {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .computer .app-bar [data-name="Header"] {
+    order: 5;
+    flex-basis: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .computer .files-tree,
+  .computer .changes-tree {
+    flex-basis: 40%;
+  }
+  .computer .split {
+    flex-direction: column;
+  }
+  .computer .split .tree {
+    flex: 0 0 35%;
+  }
+  .computer .top-edge {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .computer .top-edge .fixture {
+    order: 5;
+    flex-basis: 100%;
+  }
+}

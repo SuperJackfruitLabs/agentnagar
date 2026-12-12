@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/city-contracts", "crates/city-core", "crates/city-cli", "crates/city-mcp", "crates/city-godot"]
+members = ["crates/city-contracts", "crates/city-core", "crates/city-cli", "crates/city-mcp", "crates/city-client", "crates/city-godot", "crates/city-web"]
 
 [workspace.package]
 edition = "2024"
@@ -13,6 +13,7 @@ repository = "https://github.com/SuperJackfruitLabs/agentnagar"
 city-contracts = { path = "crates/city-contracts" }
 city-core = { path = "crates/city-core" }
 city-cli = { path = "crates/city-cli" }
+city-client = { path = "crates/city-client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1.2"
@@ -26,3 +27,14 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-
 # The rules run tick by tick over whole districts; keep tests quick.
 [profile.dev.package.city-core]
 opt-level = 2
+
+# The browser module (scripts/build-web.sh) is downloaded, so it is built
+# small: one codegen unit and no symbol names. Only city-web's own code is
+# affected; the crates it links keep their usual release settings, so no
+# test or output changes. `lto` and `panic` cannot be set per package: LTO
+# would shrink the module further but would also change how every other
+# release build (the Godot extension, the scale gate) is linked, and
+# wasm32-unknown-unknown already builds with panic = "abort".
+[profile.release.package.city-web]
+codegen-units = 1
+strip = true

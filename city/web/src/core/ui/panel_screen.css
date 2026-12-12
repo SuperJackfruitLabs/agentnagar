@@ -1,0 +1,35 @@
+/*
+ * The Inspect and Read overlay's layout (panel_screen.ts), skinned only
+ * through the theme's custom properties, as ui.css is. Godot lays the
+ * overlay out in panel_screen.gd's containers; this follows them: a frame
+ * 24 px in, the text over the close button 16 px apart, its lines 8 px
+ * apart.
+ */
+
+.panel-screen .panel-frame {
+  gap: 16px;
+  padding: 24px;
+  max-width: calc(100vw - 32px);
+}
+.panel-screen .panel-scroll {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.panel-screen .panel-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ui .panel-screen .panel-line {
+  margin: 0;
+  max-width: 100%;
+  text-align: left;
+  line-height: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.panel-screen .panel-frame > button[name="Close"] {
+  align-self: center;
+  padding: 0 16px;
+}

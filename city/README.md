@@ -27,7 +27,9 @@ here makes a claim about any real agent, human or service.
 | `city-core` | The rules. No file, network, clock, thread or environment use; builds for `wasm32-unknown-unknown` |
 | `city-cli` | The `city` binary, plus the operations library it shares with MCP |
 | `city-mcp` | An MCP server over stdio exposing the same operations as tools |
-| `city-godot` | A Godot extension (`CityWorld`) exposing the world to the Godot client as JSON projections |
+| `city-client` | The client session every client drives: load, step, project for a viewer, join and play, replay; and the station computer's terminal grid (`term::Grid`, over `vt100`). No engine; builds for `wasm32-unknown-unknown` |
+| `city-godot` | A Godot extension (`CityWorld`, `TermGrid`) exposing the `city-client` session to the Godot client as JSON projections, and its terminal grid |
+| `city-web` | The `city-client` session and terminal grid as a WebAssembly module with a plain C ABI and no imports, for the browser client (see its [README](crates/city-web/README.md)) |
 
 `city-mcp` calls the `city-cli` library, so the command line and MCP run the
 same code for every operation, including file handling, and cannot disagree.
@@ -521,20 +523,34 @@ packs are free.
 ## Tests
 
 `scripts/check.sh` runs every check: formatting, clippy with `-D warnings`, all
-tests, the wasm32 build of `city-core`, and the packaging script's tests.
+tests, the wasm32 builds of `city-core` and `city-web`, the browser module's
+Node smoke tests, the web client's type-check, tests and build, and the
+packaging script's tests.
 
-**Before merging.** There is no test CI, so run the whole list from `city/`
-and see each pass:
+**CI** (`.github/workflows/ci.yml`) runs on every pull request and push to
+`main`, in four jobs: Rust (fmt, clippy, tests, the wasm32 builds and the
+module's smoke tests), the fixtures and style kits, the Godot client (headless
+import and `tests/run_all.gd`), and the web client (below). It does not run
+the scale gate, the third-party notices of the packages, the packaging and
+bench scripts' tests or the benchmark.
+
+**Before merging**, run the whole list from `city/` and see each pass:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build -p city-core --target wasm32-unknown-unknown
+cargo build -p city-core -p city-web --target wasm32-unknown-unknown
+scripts/build-web.sh
+cargo run -q -p city-web --example projection > /tmp/projection.json
+cargo run -q -p city-web --example terminal > /tmp/terminal.txt
+node crates/city-web/tests/smoke.mjs web/wasm/city_web.wasm /tmp/projection.json /tmp/terminal.txt
 cargo test --release -p city-core -- --ignored scale_district
 python3 fixtures/district/generate.py --check
 python3 scripts/third_party_notices.py --check
+python3 scripts/third_party_notices.py --web --check
 for t in tools/styles/*/test_*.py; do python3 -m unittest "$t"; done
+(cd web && npm ci && npm run typecheck && npm test && npm run build)
 scripts/test_package.sh
 scripts/build-godot.sh
 (cd godot && godot --headless --path . --import --quit)
@@ -545,6 +561,12 @@ scripts/build-godot.sh
 tests and the frame-rate benchmark. Of the Rust tests, `scale_district` is
 the only one plain `cargo test` skips; `ordinary_moves_settle_locally` keeps its split between
 local and whole-grid changes in the default run.
+
+The client session's tests live in `city-client`, so they run without Godot.
+`city-web`'s tests call its exported functions on the host through the same
+pointers a browser uses and check every answer against the session's own;
+`tests/smoke.mjs` runs the built module in Node with nothing imported and
+checks its district projection is byte for byte the native one.
 
 **Property tests.** Generated manifests and feeds check seven invariants after
 every tick:
@@ -927,6 +949,18 @@ booted, for captures; see the [client's README](godot/README.md#run-it) for
 every option.
 
 ![The same tick in three styles](godot/evidence/triptych-day.png)
+
+## Web client
+
+[`web/`](web/README.md) is a second client: the same district, styles,
+screens and station computer, drawn with Three.js in a browser over the same
+core (`city-web`, built by `scripts/build-web.sh`). Its build is a static
+folder that needs nothing from its host, carries its own licence and
+third-party notices (`scripts/third_party_notices.py --web`), and downloads one
+style's code and files before its first frame. It is a test on a branch, under
+the [web client design](../docs/superpowers/specs/2026-12-05-city-web-client-design.md);
+its README says how to run, build, test and measure it, and how it differs
+from this client. The Godot client's own web package (below) is unchanged.
 
 ## Packaging
 

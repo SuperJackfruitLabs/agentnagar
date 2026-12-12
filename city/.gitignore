@@ -1,2 +1,5 @@
 target/
 dist/
+
+# The browser module scripts/build-web.sh builds; never committed.
+web/wasm/

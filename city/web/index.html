@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agentnagar</title>
+    <!-- No picture of its own yet: this keeps the browser from asking for one. -->
+    <link rel="icon" href="data:," />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #9cc8e8;
+      }
+      canvas#view {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        outline: none;
+      }
+      #fallback {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        font: 18px/1.5 system-ui, sans-serif;
+        color: #1f2433;
+        background: #f7f8fb;
+        text-align: center;
+      }
+      #fallback[hidden] {
+        display: none;
+      }
+      #fallback p {
+        max-width: 40em;
+        margin: 0.5em auto;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" tabindex="0" aria-label="The city of Agentnagar, drawn live"></canvas>
+    <!-- Shown as it is when the page's script cannot run at all, and by the
+         script with its reason when the world's module or WebGL 2 is missing. -->
+    <div id="fallback" role="alert">
+      <div>
+        <p><strong>Agentnagar's city could not be shown here.</strong></p>
+        <p id="fallback-reason">This page needs JavaScript, WebAssembly and WebGL 2.</p>
+        <p>Fixture data — not real agent state.</p>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

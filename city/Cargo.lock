@@ -152,6 +152,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "city-client"
+version = "0.1.0"
+dependencies = [
+ "city-contracts",
+ "city-core",
+ "serde_json",
+ "vt100",
+]
+
+[[package]]
 name = "city-contracts"
 version = "0.1.0"
 dependencies = [
@@ -176,11 +186,8 @@ dependencies = [
 name = "city-godot"
 version = "0.1.0"
 dependencies = [
- "city-contracts",
- "city-core",
+ "city-client",
  "godot",
- "serde_json",
- "vt100",
 ]
 
 [[package]]
@@ -193,6 +200,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "city-web"
+version = "0.1.0"
+dependencies = [
+ "city-client",
+ "serde_json",
 ]
 
 [[package]]

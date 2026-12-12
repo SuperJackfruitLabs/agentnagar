@@ -1,0 +1,18 @@
+[package]
+name = "city-web"
+version = "0.1.0"
+description = "The city client session as a WebAssembly module with a plain C ABI, for the browser client"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# cdylib: the .wasm module (scripts/build-web.sh). rlib: the native tests
+# call the same exported functions on the host.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+city-client.workspace = true
+serde_json.workspace = true
